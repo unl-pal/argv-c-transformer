@@ -374,9 +374,10 @@ bool HavocCallsVisitor::havocPointerReturn(clang::CallExpr *E, const PointerPlan
   PointerStorage store = renderPointerStorage(plan, stub, returnType.getAsString(),
                                               /*indent=*/"");
 
+  _Rewriter.ReplaceText(E->getSourceRange(),
+                        store.arg); // before the insert, which may share its start
   _Rewriter.InsertText(anchor->getBeginLoc(), store.decls, /*InsertAfter=*/false,
                        /*indentNewLines=*/true);
-  _Rewriter.ReplaceText(E->getSourceRange(), store.arg);
 
   if (!plan.fwdDecl.empty()) _NeededFwdDecls->insert(plan.fwdDecl);
   debugLog(4, "[transform] " + where + ": havocked pointer call -> stack " + stub);
