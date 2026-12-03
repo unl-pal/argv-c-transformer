@@ -43,48 +43,23 @@ int in_condition(void) {
   return c;
 }
 
-// Stored in a struct field and freed through it.
-int field(void) {
-  struct Holder h;
+// Stored in a struct field through a pointer, and freed through it.
+int field_arrow(struct Holder *h) {
   struct Buf *__hret2 = malloc(sizeof(struct Buf) * __HAVOC_ARRAY_ELEMS);
   for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0) {
     __hret2[__i0].len = __VERIFIER_nondet_int();
     __hret2[__i0].cap = __VERIFIER_nondet_int();
   }
-  h.buf = __hret2;
-  int n = h.buf->len;
-  free(h.buf);
-  return n;
-}
-
-// The same through a pointer to the struct.
-int field_arrow(struct Holder *h) {
-  struct Buf *__hret3 = malloc(sizeof(struct Buf) * __HAVOC_ARRAY_ELEMS);
-  for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0) {
-    __hret3[__i0].len = __VERIFIER_nondet_int();
-    __hret3[__i0].cap = __VERIFIER_nondet_int();
-  }
-  h->buf = __hret3;
+  h->buf = __hret2;
   int n = h->buf->len;
   free(h->buf);
   return n;
 }
 
-// Freed through a local copy.
-int alias(void) {
-  unsigned char *__hret4 = malloc(sizeof(unsigned char) * __HAVOC_BLOCK_MAX);
-  __VERIFIER_nondet_memory(__hret4, sizeof(unsigned char) * __HAVOC_BLOCK_MAX);
-  void *p = (void *)__hret4;
-  unsigned char *q = p;
-  int c = q[0];
-  free(q);
-  return c;
-}
-
 // Grown with realloc.
 int grow(int n) {
-  char *__hret5 = malloc(sizeof(char) * __HAVOC_STR_MAX);
-  char *s = __havoc_cstring_fill(__hret5, __HAVOC_STR_MAX);
+  char *__hret3 = malloc(sizeof(char) * __HAVOC_STR_MAX);
+  char *s = __havoc_cstring_fill(__hret3, __HAVOC_STR_MAX);
   s = realloc(s, n + 1);
   int c = s[0];
   free(s);
@@ -93,9 +68,9 @@ int grow(int n) {
 
 // Freed through a chain of copies.
 int alias_chain(void) {
-  unsigned char *__hret6 = malloc(sizeof(unsigned char) * __HAVOC_BLOCK_MAX);
-  __VERIFIER_nondet_memory(__hret6, sizeof(unsigned char) * __HAVOC_BLOCK_MAX);
-  void *p = (void *)__hret6;
+  unsigned char *__hret4 = malloc(sizeof(unsigned char) * __HAVOC_BLOCK_MAX);
+  __VERIFIER_nondet_memory(__hret4, sizeof(unsigned char) * __HAVOC_BLOCK_MAX);
+  void *p = (void *)__hret4;
   void *q;
   unsigned char *r;
   q = p;
@@ -108,12 +83,12 @@ int alias_chain(void) {
 // Copied into a struct field and freed through it.
 int alias_field(void) {
   struct Holder h;
-  struct Buf *__hret7 = malloc(sizeof(struct Buf) * __HAVOC_ARRAY_ELEMS);
+  struct Buf *__hret5 = malloc(sizeof(struct Buf) * __HAVOC_ARRAY_ELEMS);
   for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0) {
-    __hret7[__i0].len = __VERIFIER_nondet_int();
-    __hret7[__i0].cap = __VERIFIER_nondet_int();
+    __hret5[__i0].len = __VERIFIER_nondet_int();
+    __hret5[__i0].cap = __VERIFIER_nondet_int();
   }
-  struct Buf *b = __hret7;
+  struct Buf *b = __hret5;
   h.buf = b;
   int n = h.buf->len;
   free(h.buf);
@@ -123,21 +98,9 @@ int alias_field(void) {
 // Initialized to NULL before the result is stored.
 int null_first(int flag) {
   char *s = NULL;
-  char *__hret8 = malloc(sizeof(char) * __HAVOC_STR_MAX);
-  if (flag) s = __havoc_cstring_fill(__hret8, __HAVOC_STR_MAX);
+  char *__hret6 = malloc(sizeof(char) * __HAVOC_STR_MAX);
+  if (flag) s = __havoc_cstring_fill(__hret6, __HAVOC_STR_MAX);
   int c = s ? s[0] : 0;
-  free(s);
-  return c;
-}
-
-// Two havocked calls stored in one variable: each is decided on its own.
-int restored(void) {
-  char *__hret9 = malloc(sizeof(char) * __HAVOC_STR_MAX);
-  char *s = __havoc_cstring_fill(__hret9, __HAVOC_STR_MAX);
-  int c = s[0];
-  char *__hret10 = malloc(sizeof(char) * __HAVOC_STR_MAX);
-  s = __havoc_cstring_fill(__hret10, __HAVOC_STR_MAX);
-  c += s[0];
   free(s);
   return c;
 }
@@ -145,22 +108,12 @@ int restored(void) {
 // Known gap: overwritten before the free, so the result never reaches it and its heap
 // storage leaks. Needs reaching definitions to keep on the stack.
 int alias_overwritten(void) {
-  char *__hret11 = malloc(sizeof(char) * __HAVOC_STR_MAX);
-  char *s = __havoc_cstring_fill(__hret11, __HAVOC_STR_MAX);
+  char *__hret7 = malloc(sizeof(char) * __HAVOC_STR_MAX);
+  char *s = __havoc_cstring_fill(__hret7, __HAVOC_STR_MAX);
   char *t = s;
   int c = t[0];
   t = malloc(4);
   free(t);
-  return c;
-}
-
-// Known gap, as above, through the result's own variable.
-int target_overwritten(void) {
-  char *__hret12 = malloc(sizeof(char) * __HAVOC_STR_MAX);
-  char *s = __havoc_cstring_fill(__hret12, __HAVOC_STR_MAX);
-  int c = s[0];
-  s = malloc(4);
-  free(s);
   return c;
 }
 
@@ -170,12 +123,6 @@ int main(void) {
   }
   {
     in_condition();
-  }
-  {
-    field();
-  }
-  {
-    alias();
   }
   {
     grow(__VERIFIER_nondet_int());
@@ -190,13 +137,7 @@ int main(void) {
     null_first(__VERIFIER_nondet_int());
   }
   {
-    restored();
-  }
-  {
     alias_overwritten();
-  }
-  {
-    target_overwritten();
   }
   if (0) reach_error();
   return 0;

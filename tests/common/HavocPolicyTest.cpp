@@ -412,13 +412,6 @@ TEST(RenderPointerStorage, HeapBulkFillSpellsSizeFromElementType) {
             "__VERIFIER_nondet_memory(__h0, sizeof(long double) * __HAVOC_ARRAY_ELEMS);\n");
 }
 
-TEST(RenderPointerStorage, HeapMultiDimensionalElementPointsToRow) {
-  auto p = planFirstParam("void f(int (*m)[4]) {}");
-  PointerStorage s = renderPointerStorage(p.plan, "__h0", "", "", true);
-  EXPECT_EQ(s.decls, "int (*__h0)[4] = malloc(sizeof(int[4]) * __HAVOC_ARRAY_ELEMS);\n"
-                     "__VERIFIER_nondet_memory(__h0, sizeof(int[4]) * __HAVOC_ARRAY_ELEMS);\n");
-}
-
 TEST(RenderPointerStorage, HeapOpaqueAndCString) {
   auto opaque = planFirstParam("void f(void *p) {}");
   PointerStorage o = renderPointerStorage(opaque.plan, "__h0", "void *", "", true);

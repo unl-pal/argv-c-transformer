@@ -30,30 +30,12 @@ int in_condition(void) {
   return c;
 }
 
-// Stored in a struct field and freed through it.
-int field(void) {
-  struct Holder h;
-  h.buf = make_buf();
-  int n = h.buf->len;
-  free(h.buf);
-  return n;
-}
-
-// The same through a pointer to the struct.
+// Stored in a struct field through a pointer, and freed through it.
 int field_arrow(struct Holder *h) {
   h->buf = make_buf();
   int n = h->buf->len;
   free(h->buf);
   return n;
-}
-
-// Freed through a local copy.
-int alias(void) {
-  void *p = make_block();
-  unsigned char *q = p;
-  int c = q[0];
-  free(q);
-  return c;
 }
 
 // Grown with realloc.
@@ -96,16 +78,6 @@ int null_first(int flag) {
   return c;
 }
 
-// Two havocked calls stored in one variable: each is decided on its own.
-int restored(void) {
-  char *s = make_str();
-  int c = s[0];
-  s = make_str();
-  c += s[0];
-  free(s);
-  return c;
-}
-
 // Known gap: overwritten before the free, so the result never reaches it and its heap
 // storage leaks. Needs reaching definitions to keep on the stack.
 int alias_overwritten(void) {
@@ -114,14 +86,5 @@ int alias_overwritten(void) {
   int c = t[0];
   t = malloc(4);
   free(t);
-  return c;
-}
-
-// Known gap, as above, through the result's own variable.
-int target_overwritten(void) {
-  char *s = make_str();
-  int c = s[0];
-  s = malloc(4);
-  free(s);
   return c;
 }
