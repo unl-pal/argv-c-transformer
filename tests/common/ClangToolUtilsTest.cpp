@@ -105,7 +105,7 @@ TEST_F(SysrootTest, RelativeSysrootIsMadeAbsolute) {
   fs::current_path(dir);
   configureSysroot("usr");
   fs::current_path(saved);
-  EXPECT_EQ(globalSysroot(), (dir / "usr").string());
+  EXPECT_EQ(globalSysroot(), (fs::canonical(dir) / "usr").string()); // macOS: /var -> /private/var
 }
 
 TEST_F(SysrootTest, HostKeywordClearsSysroot) {
