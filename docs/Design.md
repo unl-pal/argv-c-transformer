@@ -217,11 +217,18 @@ did not have. Hiding a real one is accepted for now.
   to library `free`/`realloc` (`HavocCallsVisitor::resultIsFreed`), stack storage would
   make a correct free invalid, so the top-level storage is `malloc`'d instead. The check
   follows the variable or member the result is stored in, and every lvalue it is copied
-  into, flow-insensitively. Always using the heap would plant leaks (a callee returning a
-  static buffer), so every other return stays on the stack.
-- **Accepted gaps.** Heap storage freed on only some paths leaks; a real callee that
-  allocates a result the caller never frees has its leak hidden. Both need
-  interprocedural analysis.
+  into. Always using the heap would plant leaks (a callee returning a static buffer), so
+  every other return stays on the stack.
+- **Flow-insensitive, erring toward heap.** The check asks whether anything the result
+  is ever copied into is freed, not whether the result reaches the free. Freeing it on
+  some path means the callee returns owned memory, so a path that overwrites or drops
+  it leaks in the input too and heap is faithful. The one planted error is a result
+  that reaches no free (`q = p; q = other; free(q);`), whose heap storage leaks.
+- **Accepted gaps.** A real callee that allocates a result the caller never frees has
+  its leak hidden; that needs interprocedural analysis.
+- **Future: reaching definitions.** Running the check over `clang::CFG` would give heap
+  exactly when the result can reach a free, removing the planted leak above without
+  anything outside the function.
 - **The harness is an unknown caller.** A target that frees its pointer parameter, or
   returns memory `main` discards, is left as-is: the caller's half of the ownership
   contract isn't part of the benchmark, so a finding there is a fact about the function.

@@ -86,3 +86,42 @@ int alias_field(void) {
   free(h.buf);
   return n;
 }
+
+// Initialized to NULL before the result is stored.
+int null_first(int flag) {
+  char *s = NULL;
+  if (flag) s = make_str();
+  int c = s ? s[0] : 0;
+  free(s);
+  return c;
+}
+
+// Two havocked calls stored in one variable: each is decided on its own.
+int restored(void) {
+  char *s = make_str();
+  int c = s[0];
+  s = make_str();
+  c += s[0];
+  free(s);
+  return c;
+}
+
+// Known gap: overwritten before the free, so the result never reaches it and its heap
+// storage leaks. Needs reaching definitions to keep on the stack.
+int alias_overwritten(void) {
+  char *s = make_str();
+  char *t = s;
+  int c = t[0];
+  t = malloc(4);
+  free(t);
+  return c;
+}
+
+// Known gap, as above, through the result's own variable.
+int target_overwritten(void) {
+  char *s = make_str();
+  int c = s[0];
+  s = malloc(4);
+  free(s);
+  return c;
+}

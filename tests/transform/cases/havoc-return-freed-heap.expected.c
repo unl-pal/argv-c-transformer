@@ -120,6 +120,50 @@ int alias_field(void) {
   return n;
 }
 
+// Initialized to NULL before the result is stored.
+int null_first(int flag) {
+  char *s = NULL;
+  char *__hret8 = malloc(sizeof(char) * __HAVOC_STR_MAX);
+  if (flag) s = __havoc_cstring_fill(__hret8, __HAVOC_STR_MAX);
+  int c = s ? s[0] : 0;
+  free(s);
+  return c;
+}
+
+// Two havocked calls stored in one variable: each is decided on its own.
+int restored(void) {
+  char *__hret9 = malloc(sizeof(char) * __HAVOC_STR_MAX);
+  char *s = __havoc_cstring_fill(__hret9, __HAVOC_STR_MAX);
+  int c = s[0];
+  char *__hret10 = malloc(sizeof(char) * __HAVOC_STR_MAX);
+  s = __havoc_cstring_fill(__hret10, __HAVOC_STR_MAX);
+  c += s[0];
+  free(s);
+  return c;
+}
+
+// Known gap: overwritten before the free, so the result never reaches it and its heap
+// storage leaks. Needs reaching definitions to keep on the stack.
+int alias_overwritten(void) {
+  char *__hret11 = malloc(sizeof(char) * __HAVOC_STR_MAX);
+  char *s = __havoc_cstring_fill(__hret11, __HAVOC_STR_MAX);
+  char *t = s;
+  int c = t[0];
+  t = malloc(4);
+  free(t);
+  return c;
+}
+
+// Known gap, as above, through the result's own variable.
+int target_overwritten(void) {
+  char *__hret12 = malloc(sizeof(char) * __HAVOC_STR_MAX);
+  char *s = __havoc_cstring_fill(__hret12, __HAVOC_STR_MAX);
+  int c = s[0];
+  s = malloc(4);
+  free(s);
+  return c;
+}
+
 int main(void) {
   {
     plain();
@@ -141,6 +185,18 @@ int main(void) {
   }
   {
     alias_field();
+  }
+  {
+    null_first(__VERIFIER_nondet_int());
+  }
+  {
+    restored();
+  }
+  {
+    alias_overwritten();
+  }
+  {
+    target_overwritten();
   }
   if (0) reach_error();
   return 0;
