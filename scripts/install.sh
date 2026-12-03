@@ -4,27 +4,25 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# No-fuss install: if cmake, ninja, and a compatible clang (LLVM 20+) are
-# already on PATH, builds argv-c against them as-is. Otherwise installs them
-# via apt (Debian/Ubuntu) or Homebrew (macOS). On any other platform, or if
-# apt/brew aren't available, it just reports what's missing rather than
-# guessing how to install it
+# No-fuss install, pinned to SV-COMP's environment by default: builds argv-c against
+# Clang 20 and fetches the pinned system headers (scripts/make-sysroot.sh), which
+# argv-c then finds on its own. Uses cmake, ninja and Clang 20 if already present,
+# else installs them via apt (Debian/Ubuntu) or Homebrew (macOS). Where neither can
+# provide Clang 20, it builds with the newest Clang 20+ on PATH and warns.
 #
-# Usage: ./scripts/install.sh [--prefix <dir>] [--clang20] [--sysroot]
-#   --clang20  build against exactly Clang 20, installing it via apt/brew unless
-#              the clang on PATH already is 20
-#   --sysroot  also fetch the pinned SV-COMP system headers (scripts/make-sysroot.sh)
-#              into <prefix>/share/argv-c/sysroot; enable per run via ARGV_SYSROOT
+# Usage: ./scripts/install.sh [--prefix <dir>] [--any-clang] [--no-sysroot]
+#   --any-clang   accept any Clang 20+ on PATH instead of looking for exactly 20
+#   --no-sysroot  skip the pinned headers; argv-c then uses the host's (with a warning)
 
 set -eu
 
 usage() {
-  sed -n 's/^# \{0,1\}//; /^Usage:/,/ARGV_SYSROOT$/p' "$0"
+  sed -n 's/^# \{0,1\}//; /^Usage:/,/--no-sysroot/p' "$0"
 }
 
 prefix=""
-want_clang20=0
-want_sysroot=0
+want_clang20=1
+want_sysroot=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --prefix)
@@ -32,8 +30,10 @@ while [ $# -gt 0 ]; do
       case "$prefix" in /*) ;; *) prefix="$PWD/$prefix" ;; esac # before the cd below
       shift 2
       ;;
-    --clang20) want_clang20=1; shift ;;
-    --sysroot) want_sysroot=1; shift ;;
+    --any-clang) want_clang20=0; shift ;;
+    --no-sysroot) want_sysroot=0; shift ;;
+    --clang20) want_clang20=1; shift ;; # the default; kept so older commands still work
+    --sysroot) want_sysroot=1; shift ;; # likewise
     -h | --help) usage; exit 0 ;;
     *) echo "error: unknown option '$1'" >&2; usage >&2; exit 1 ;;
   esac
@@ -44,81 +44,73 @@ cd "$REPO_ROOT"
 
 os="$(uname -s)"
 
-have_prereqs() {
-  command -v cmake >/dev/null 2>&1 || return 1
-  command -v ninja >/dev/null 2>&1 || return 1
-  command -v clang >/dev/null 2>&1 || return 1
-  command -v clang++ >/dev/null 2>&1 || return 1
-  major="$(clang -dumpversion 2>/dev/null | cut -d. -f1)"
-  [ -n "$major" ] && [ "$major" -ge 20 ] 2>/dev/null || return 1
-  [ "$want_clang20" = 0 ] || [ "$major" = 20 ]
+have_tools() {
+  command -v cmake >/dev/null 2>&1 && command -v ninja >/dev/null 2>&1
 }
 
-print_missing() {
-  if [ "$want_clang20" = 1 ]; then
-    echo "error: --clang20 needs cmake, ninja, and Clang 20 on PATH." >&2
-  else
-    echo "error: missing prerequisites (need cmake, ninja, and clang/LLVM 20 or newer)." >&2
-  fi
-  echo "This script only knows how to install them automatically on Debian/Ubuntu (apt) and macOS (Homebrew)." >&2
-  echo "See README.md's Build and Reproducibility sections for manual instructions on '$os'." >&2
+# Major version of the clang in directory $1 (or on PATH if empty), or nothing.
+clang_major() {
+  "${1:+$1/}clang" -dumpversion 2>/dev/null | cut -d. -f1
 }
 
 configure_extra=""
 
-if have_prereqs; then
-  echo "==> Using existing toolchain: $(command -v clang) (clang $major)"
-  export CC="$(command -v clang)"
-  export CXX="$(command -v clang++)"
+# Builds with the clang/clang++ in directory $1, or on PATH if empty.
+use_toolchain() {
+  dir="$1"
+  export CC="${dir:+$dir/}clang"
+  export CXX="${dir:+$dir/}clang++"
+  [ -n "$dir" ] && export PATH="$dir:$PATH"
   if command -v llvm-config >/dev/null 2>&1; then
     configure_extra="-DLLVM_DIR=$(llvm-config --cmakedir)"
   fi
   if [ "$os" = "Darwin" ]; then
     configure_extra="$configure_extra -DCMAKE_OSX_SYSROOT=$(xcrun --show-sdk-path)"
   fi
+  echo "==> Using toolchain: $(command -v "$CC") (clang $(clang_major "$dir"))"
+}
+
+# An installed Clang 20 that isn't first on PATH (apt's llvm-20, Homebrew's llvm@20).
+clang20_dir() {
+  for dir in /usr/lib/llvm-20/bin \
+    "$(command -v brew >/dev/null 2>&1 && brew --prefix llvm@20 2>/dev/null)/bin"; do
+    [ "$(clang_major "$dir")" = 20 ] && { echo "$dir"; return 0; }
+  done
+  return 1
+}
+
+print_missing() {
+  echo "error: missing prerequisites (need cmake, ninja, and clang/LLVM 20 or newer)." >&2
+  echo "This script only knows how to install them automatically on Debian/Ubuntu (apt) and macOS (Homebrew)." >&2
+  echo "See README.md's Build and Reproducibility sections for manual instructions on '$os'." >&2
+}
+
+path_major="$(clang_major "")"
+if have_tools && [ -n "$path_major" ] && [ "$path_major" -ge 20 ] 2>/dev/null &&
+  { [ "$want_clang20" = 0 ] || [ "$path_major" = 20 ]; }; then
+  use_toolchain ""
+elif have_tools && [ "$want_clang20" = 1 ] && dir="$(clang20_dir)"; then
+  use_toolchain "$dir"
+elif [ "$os" = Linux ] && command -v apt-get >/dev/null 2>&1; then
+  echo "==> Installing LLVM/Clang 20 toolchain via apt"
+  sudo apt-get update
+  sudo apt-get install -y cmake ninja-build \
+    clang-20 libclang-20-dev libclang-cpp20-dev llvm-20-dev lld-20 \
+    zlib1g-dev libzstd-dev libedit-dev
+  use_toolchain /usr/lib/llvm-20/bin
+elif [ "$os" = Darwin ] && command -v brew >/dev/null 2>&1; then
+  formula=llvm@20
+  [ "$want_clang20" = 0 ] && formula=llvm
+  echo "==> Installing LLVM/Clang toolchain via Homebrew ($formula)"
+  brew install cmake ninja "$formula" lld
+  use_toolchain "$(brew --prefix "$formula")/bin"
+elif have_tools && [ -n "$path_major" ] && [ "$path_major" -ge 20 ] 2>/dev/null; then
+  echo "warning: Clang 20 isn't available here, so argv-c is built with clang $path_major." >&2
+  echo "Benchmarks may differ from the pinned SV-COMP setup (see README.md's Reproducibility section)." >&2
+  use_toolchain ""
 else
-  case "$os" in
-    Linux)
-      if ! command -v apt-get >/dev/null 2>&1; then
-        print_missing
-        exit 1
-      fi
-
-      echo "==> Installing LLVM/Clang 20 toolchain via apt"
-      sudo apt-get update
-      sudo apt-get install -y cmake ninja-build \
-        clang-20 libclang-20-dev libclang-cpp20-dev llvm-20-dev lld-20 \
-        zlib1g-dev libzstd-dev libedit-dev
-
-      clang_bin_dir="/usr/lib/llvm-20/bin"
-      export CC=clang-20
-      export CXX=clang++-20
-      export PATH="$clang_bin_dir:$PATH"
-      configure_extra="-DLLVM_DIR=$(llvm-config-20 --cmakedir)"
-      ;;
-    Darwin)
-      if ! command -v brew >/dev/null 2>&1; then
-        print_missing
-        exit 1
-      fi
-
-      formula=llvm
-      [ "$want_clang20" = 1 ] && formula=llvm@20
-      echo "==> Installing LLVM/Clang toolchain via Homebrew ($formula)"
-      brew install cmake ninja "$formula" lld
-
-      llvm_prefix="$(brew --prefix "$formula")"
-      clang_bin_dir="$llvm_prefix/bin"
-      export CC="$clang_bin_dir/clang"
-      export CXX="$clang_bin_dir/clang++"
-      export PATH="$clang_bin_dir:$PATH"
-      configure_extra="-DLLVM_DIR=$llvm_prefix/lib/cmake/llvm -DCMAKE_OSX_SYSROOT=$(xcrun --show-sdk-path)"
-      ;;
-    *)
-      print_missing
-      exit 1
-      ;;
-  esac
+  print_missing
+  exit 1
 fi
 
 echo "==> Configuring"
@@ -165,7 +157,9 @@ fi
 
 if [ -n "$sysroot_dir" ]; then
   echo
-  echo "Pinned sysroot installed. argv-c uses it only when asked, per run:"
-  echo "  export ARGV_SYSROOT=\"$sysroot_dir\""
-  echo "or set sysroot=$sysroot_dir under [File Settings] in a config file."
+  echo "Pinned sysroot at $sysroot_dir; argv-c uses it automatically (sysroot=host opts out)."
+else
+  echo
+  echo "No pinned sysroot installed (--no-sysroot): argv-c uses the host's system headers and"
+  echo "warns that benchmarks may differ from SV-COMP's. Rerun without --no-sysroot to fetch it."
 fi

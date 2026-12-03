@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <gtest/gtest.h>
 #include <string>
 #include <unistd.h>
@@ -71,11 +72,12 @@ TEST(ResourceDir, FoundWithoutClangOnPath) {
   EXPECT_EQ(found, built);
 }
 
-TEST(HostTargetWarning, OnlyNonX86HostWithoutSysrootWarns) {
-  EXPECT_TRUE(hostTargetWarning(false, false).has_value());
-  EXPECT_FALSE(hostTargetWarning(false, true).has_value());
-  EXPECT_FALSE(hostTargetWarning(true, false).has_value());
-  EXPECT_FALSE(hostTargetWarning(true, true).has_value());
+TEST(SysrootWarning, WarnsUnlessPinnedOrHostChosenOnX86) {
+  EXPECT_FALSE(sysrootWarning(true, false, true).has_value());
+  EXPECT_FALSE(sysrootWarning(false, false, true).has_value());
+  EXPECT_FALSE(sysrootWarning(true, true, false).has_value());
+  EXPECT_TRUE(sysrootWarning(false, true, false).has_value());
+  EXPECT_TRUE(sysrootWarning(true, false, false).has_value()); // none found
 }
 
 TEST_F(SysrootTest, BuildClangArgsCarriesSysroot) {
@@ -106,13 +108,27 @@ TEST_F(SysrootTest, RelativeSysrootIsMadeAbsolute) {
   EXPECT_EQ(globalSysroot(), (dir / "usr").string());
 }
 
-TEST_F(SysrootTest, UnsetClearsPreviousSysroot) {
+TEST_F(SysrootTest, HostKeywordClearsSysroot) {
   configureSysroot(dir.string());
+  setenv("ARGV_SYSROOT", "host", 1);
   configureSysroot("");
   EXPECT_TRUE(globalSysroot().empty());
 #ifndef __APPLE__
   EXPECT_TRUE(sysrootArgs().empty()); // host headers, exactly as with no sysroot support
 #endif
+}
+
+TEST_F(SysrootTest, PinnedSysrootFoundBesideExecutable) {
+  fs::path pinned = dir / "share" / "argv-c" / "sysroot" / kPinnedSysrootName;
+  fs::create_directories(pinned / "usr" / "include");
+  EXPECT_EQ(findPinnedSysroot(dir / "bin"), std::nullopt); // no stdio.h yet
+  std::ofstream(pinned / "usr" / "include" / "stdio.h");
+  EXPECT_EQ(findPinnedSysroot(dir / "bin"), pinned.string());
+
+  fs::path repo = dir / "repo";
+  fs::create_directories(repo / "sysroot" / kPinnedSysrootName / "usr" / "include");
+  std::ofstream(repo / "sysroot" / kPinnedSysrootName / "usr" / "include" / "stdio.h");
+  EXPECT_EQ(findPinnedSysroot(repo / "build"), (repo / "sysroot" / kPinnedSysrootName).string());
 }
 
 TEST_F(SysrootTest, MissingSysrootExits) {

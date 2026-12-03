@@ -23,6 +23,7 @@
 #include <llvm/ADT/IntrusiveRefCntPtr.h>
 #include <llvm/Support/CommandLine.h>
 #include <llvm/Support/Error.h>
+#include <llvm/Support/FileSystem.h>
 #include <llvm/Support/raw_ostream.h>
 #include <optional>
 #include <sstream>
@@ -71,36 +72,74 @@ inline std::string &globalSysroot() {
   return sysroot;
 }
 
+/** @brief Directory name of the pinned sysroot that scripts/make-sysroot.sh builds. */
+inline const std::string kPinnedSysrootName = "ubuntu-24.04-amd64";
+
 /**
- * @brief Sets {@code globalSysroot} from the config's {@code sysroot}, else {@code $ARGV_SYSROOT},
- * else clears it, and logs the header root in use. Exits if the chosen directory doesn't exist.
+ * @brief The pinned sysroot relative to @p exeDir: installed under
+ * {@code <prefix>/share/argv-c/sysroot}, or in a build tree's {@code <repo>/sysroot}. nullopt if
+ * neither holds one.
  */
-/** @brief The warning for a run whose benchmarks won't target x86_64 Linux, or nullopt: a
- * configured sysroot pins the target, so only a non-x86_64 host without one warns. */
-inline std::optional<std::string> hostTargetWarning(bool hostIsX86_64, bool sysrootConfigured) {
-  if (hostIsX86_64 || sysrootConfigured) return std::nullopt;
-  return "Warning: not an x86_64 host and no sysroot configured, so benchmarks are parsed for "
-         "this host's target; char signedness, long double and system headers can differ from "
-         "SV-COMP's x86_64 Linux. Set sysroot (see scripts/make-sysroot.sh) to target x86_64.";
+inline std::optional<std::string> findPinnedSysroot(const std::filesystem::path &exeDir) {
+  for (const char *parent : {"../share/argv-c/sysroot", "../sysroot"}) {
+    std::filesystem::path dir = (exeDir / parent / kPinnedSysrootName).lexically_normal();
+    std::error_code ec;
+    if (std::filesystem::exists(dir / "usr" / "include" / "stdio.h", ec)) return dir.string();
+  }
+  return std::nullopt;
 }
 
+/** @brief Directory of the running executable, or empty if it can't be determined. */
+inline std::filesystem::path executableDir() {
+  static int anchor;
+  std::string exe = llvm::sys::fs::getMainExecutable(nullptr, &anchor);
+  return exe.empty() ? std::filesystem::path() : std::filesystem::path(exe).parent_path();
+}
+
+/**
+ * @brief The warning for a run whose benchmarks may differ from SV-COMP's x86_64 Linux, or
+ * nullopt. No sysroot warns unless {@code sysroot=host} chose that on an x86_64 host.
+ */
+inline std::optional<std::string> sysrootWarning(bool hostIsX86_64, bool hostRequested,
+                                                 bool haveSysroot) {
+  if (haveSysroot || (hostRequested && hostIsX86_64)) return std::nullopt;
+  if (hostRequested)
+    return "Warning: sysroot=host on a non-x86_64 host, so benchmarks are parsed for this "
+           "host's target; char signedness, long double and system headers can differ from "
+           "SV-COMP's x86_64 Linux.";
+  return "Warning: no pinned sysroot found, so benchmarks use this host's system headers and "
+         "may differ from SV-COMP's x86_64 Linux. Fetch one with scripts/make-sysroot.sh (or "
+         "scripts/install.sh), or set sysroot=host to use the host's headers deliberately.";
+}
+
+/**
+ * @brief Sets {@code globalSysroot} from the config's {@code sysroot}, else {@code $ARGV_SYSROOT},
+ * else {@code findPinnedSysroot} beside the executable. {@code host} in either selects the
+ * platform's own headers. Logs the header root in use and warns once per run per
+ * {@code sysrootWarning}. Exits if a named directory doesn't exist.
+ */
 inline void configureSysroot(const std::string &fromConfig) {
   std::string chosen = fromConfig;
   if (chosen.empty())
     if (const char *env = std::getenv("ARGV_SYSROOT")) chosen = env;
-  if (!chosen.empty()) {
+  bool hostRequested = chosen == "host";
+  if (hostRequested) {
+    chosen.clear();
+  } else if (chosen.empty()) {
+    chosen = findPinnedSysroot(executableDir()).value_or("");
+  } else {
     std::error_code ec;
     if (!std::filesystem::is_directory(chosen, ec)) {
       std::cerr << "Error: sysroot '" << chosen << "' is not a directory" << std::endl;
       std::exit(1);
     }
     chosen = std::filesystem::absolute(chosen).lexically_normal().string();
-    debugLog(1, "System headers: sysroot " + chosen);
-  } else if (std::optional<std::string> sdk = getAppleSdkPath()) {
-    debugLog(1, "System headers: macOS SDK " + *sdk);
-  } else {
-    debugLog(1, "System headers: host defaults (no sysroot configured)");
   }
+  if (!chosen.empty()) debugLog(1, "System headers: sysroot " + chosen);
+  else if (std::optional<std::string> sdk = getAppleSdkPath())
+    debugLog(1, "System headers: macOS SDK " + *sdk);
+  else
+    debugLog(1, "System headers: host defaults");
   globalSysroot() = chosen;
 #if defined(__x86_64__) || defined(_M_X64)
   constexpr bool hostIsX86_64 = true;
@@ -108,7 +147,7 @@ inline void configureSysroot(const std::string &fromConfig) {
   constexpr bool hostIsX86_64 = false;
 #endif
   static bool warned = false; // each stage configures; a full run warns once
-  if (std::optional<std::string> w = hostTargetWarning(hostIsX86_64, !chosen.empty());
+  if (std::optional<std::string> w = sysrootWarning(hostIsX86_64, hostRequested, !chosen.empty());
       w && !warned) {
     std::cerr << *w << std::endl;
     warned = true;

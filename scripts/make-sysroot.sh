@@ -7,7 +7,8 @@
 # from the Ubuntu 24.04 "noble" release pocket) for argv-c's `sysroot` config
 # key, so generated .i files don't depend on the host's glibc.
 #
-# Usage: scripts/make-sysroot.sh [outdir]   (default: sysroot/ubuntu-24.04-amd64)
+# Usage: scripts/make-sysroot.sh [outdir]   (default: <repo>/sysroot/ubuntu-24.04-amd64,
+#        where argv-c run from <repo>/build finds it without any configuration)
 #
 # Needs curl, ar, sha256sum (or shasum), and a tar that can read zstd (GNU tar >= 1.31, or
 # the zstd binary). Run it anywhere with network access and copy the result to
@@ -15,7 +16,7 @@
 
 set -euo pipefail
 
-OUT="${1:-sysroot/ubuntu-24.04-amd64}"
+OUT="${1:-$(cd "$(dirname "$0")/.." && pwd)/sysroot/ubuntu-24.04-amd64}"
 MIRROR="${UBUNTU_MIRROR:-http://archive.ubuntu.com/ubuntu}"
 
 # libc6-dev and the header-bearing packages it depends on. Release-pocket
@@ -59,4 +60,4 @@ done
 
 mkdir -p "$(dirname "$OUT")"
 mv "$WORK/root" "$OUT"
-echo "sysroot written to $OUT (set sysroot=$OUT under [File Settings])"
+echo "sysroot written to $OUT"
