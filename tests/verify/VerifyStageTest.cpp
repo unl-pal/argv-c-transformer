@@ -115,6 +115,9 @@ TEST_F(VerifyStageTest, FlatFileProducesYml) {
 }
 
 TEST_F(VerifyStageTest, PosixDeclRaisesLanguageVersionToGnu99) {
+#ifndef __linux__
+  GTEST_SKIP() << "relies on glibc's standard-gated declarations";
+#endif
   // Strict c99 defines __STRICT_ANSI__, so glibc hides POSIX declarations like strdup.
   writeFile(filterDir / "dup.c", "#include <string.h>\n#include <stdlib.h>\n"
                                  "int ok(int n) { char *s = strdup(\"x\"); free(s); return n > 4; }\n");
@@ -157,6 +160,9 @@ TEST_F(VerifyStageTest, C11FeatureWithGnuExtensionGivesGnu11) {
 }
 
 TEST_F(VerifyStageTest, StandardGatedLibraryDeclRaisesLanguageVersion) {
+#ifndef __linux__
+  GTEST_SKIP() << "relies on glibc's standard-gated declarations";
+#endif
   // glibc declares aligned_alloc only for __STDC_VERSION__ >= C11, so under
   // gnu99 the call is an implicit declaration and the .i would not compile.
   writeFile(filterDir / "al.c", "#include <stdlib.h>\n"
