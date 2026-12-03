@@ -91,6 +91,35 @@ int grow(int n) {
   return c;
 }
 
+// Freed through a chain of copies.
+int alias_chain(void) {
+  unsigned char *__hret6 = malloc(sizeof(unsigned char) * __HAVOC_BLOCK_MAX);
+  __VERIFIER_nondet_memory(__hret6, sizeof(unsigned char) * __HAVOC_BLOCK_MAX);
+  void *p = (void *)__hret6;
+  void *q;
+  unsigned char *r;
+  q = p;
+  r = q;
+  int c = r[0];
+  free(r);
+  return c;
+}
+
+// Copied into a struct field and freed through it.
+int alias_field(void) {
+  struct Holder h;
+  struct Buf *__hret7 = malloc(sizeof(struct Buf) * __HAVOC_ARRAY_ELEMS);
+  for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0) {
+    __hret7[__i0].len = __VERIFIER_nondet_int();
+    __hret7[__i0].cap = __VERIFIER_nondet_int();
+  }
+  struct Buf *b = __hret7;
+  h.buf = b;
+  int n = h.buf->len;
+  free(h.buf);
+  return n;
+}
+
 int main(void) {
   {
     plain();
@@ -106,6 +135,12 @@ int main(void) {
   }
   {
     grow(__VERIFIER_nondet_int());
+  }
+  {
+    alias_chain();
+  }
+  {
+    alias_field();
   }
   if (0) reach_error();
   return 0;

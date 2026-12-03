@@ -64,3 +64,25 @@ int grow(int n) {
   free(s);
   return c;
 }
+
+// Freed through a chain of copies.
+int alias_chain(void) {
+  void *p = make_block();
+  void *q;
+  unsigned char *r;
+  q = p;
+  r = q;
+  int c = r[0];
+  free(r);
+  return c;
+}
+
+// Copied into a struct field and freed through it.
+int alias_field(void) {
+  struct Holder h;
+  struct Buf *b = make_buf();
+  h.buf = b;
+  int n = h.buf->len;
+  free(h.buf);
+  return n;
+}

@@ -18,6 +18,7 @@
 #include <clang/Basic/SourceManager.h>
 #include <clang/Lex/Lexer.h>
 #include <clang/Rewrite/Core/Rewriter.h>
+#include <algorithm>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -394,7 +395,7 @@ bool HavocCallsVisitor::resultIsFreed(const clang::CallExpr *E) const {
   if (!target || !func || !func->getBody()) return false;
 
   std::vector<const clang::Expr *> freed;
-  std::vector<std::pair<const clang::VarDecl *, const clang::Expr *>> copies; // local = expr
+  std::vector<std::pair<StoreTarget, const clang::Expr *>> copies; // lvalue = expr
   std::vector<const clang::Stmt *> work{func->getBody()};
   while (!work.empty()) {
     const clang::Stmt *S = work.back();
@@ -409,29 +410,35 @@ bool HavocCallsVisitor::resultIsFreed(const clang::CallExpr *E) const {
           (callee->getName() == "free" || callee->getName() == "realloc"))
         freed.push_back(call->getArg(0));
     } else if (const auto *assign = clang::dyn_cast<clang::BinaryOperator>(S)) {
-      std::optional<StoreTarget> lhs = lvalueTarget(assign->getLHS());
-      if (assign->getOpcode() == clang::BO_Assign && lhs && lhs->fields.empty() &&
-          lhs->base->hasLocalStorage())
-        copies.emplace_back(lhs->base, assign->getRHS());
+      if (assign->getOpcode() == clang::BO_Assign)
+        if (std::optional<StoreTarget> lhs = lvalueTarget(assign->getLHS()))
+          copies.emplace_back(std::move(*lhs), assign->getRHS());
     } else if (const auto *declStmt = clang::dyn_cast<clang::DeclStmt>(S)) {
       for (const clang::Decl *D : declStmt->decls())
         if (const auto *var = clang::dyn_cast<clang::VarDecl>(D))
-          if (var->hasLocalStorage() && var->getInit())
-            copies.emplace_back(var->getCanonicalDecl(), var->getInit());
+          if (var->getInit())
+            copies.emplace_back(StoreTarget{var->getCanonicalDecl(), {}}, var->getInit());
     }
     for (const clang::Stmt *child : S->children())
       work.push_back(child);
   }
 
-  std::set<const clang::VarDecl *> aliases; // one step: `p = target; free(p);`
-  for (const auto &[var, value] : copies)
-    if (lvalueTarget(value) == target) aliases.insert(var);
-  for (const clang::Expr *arg : freed) {
-    std::optional<StoreTarget> released = lvalueTarget(arg);
-    if (!released) continue;
-    if (released == target || (released->fields.empty() && aliases.count(released->base)))
-      return true;
+  // Every lvalue the result is copied into, transitively; flow-insensitive, so it
+  // over-approximates.
+  std::vector<StoreTarget> aliases{*target};
+  auto isAlias = [&](const std::optional<StoreTarget> &t) {
+    return t && std::find(aliases.begin(), aliases.end(), *t) != aliases.end();
+  };
+  for (bool grew = true; grew;) {
+    grew = false;
+    for (const auto &[lhs, value] : copies)
+      if (!isAlias(lhs) && isAlias(lvalueTarget(value))) {
+        aliases.push_back(lhs);
+        grew = true;
+      }
   }
+  for (const clang::Expr *arg : freed)
+    if (isAlias(lvalueTarget(arg))) return true;
   return false;
 }
 

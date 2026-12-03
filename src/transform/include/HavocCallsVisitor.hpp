@@ -187,7 +187,7 @@ private:
 
   /**
    * @brief True if the enclosing function passes the variable or member that stores E's value,
-   *        or a local copied from it, to library @c free or @c realloc.
+   *        or any lvalue it is copied into (transitively), to library @c free or @c realloc.
    */
   bool resultIsFreed(const clang::CallExpr *E) const;
 
