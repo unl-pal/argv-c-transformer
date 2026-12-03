@@ -16,6 +16,14 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <vector>
+
+/** An lvalue naming a variable or a member chain within one (`v`, `s.a.b`, `s->buf`). */
+struct StoreTarget {
+  const clang::VarDecl *base;
+  std::vector<const clang::FieldDecl *> fields; // member path from base to the lvalue
+  bool operator==(const StoreTarget &) const = default;
+};
 
 /**
  * @brief Havocs every in-file function call so bodies become intraprocedural.
@@ -186,10 +194,17 @@ private:
   bool havocPointerReturn(clang::CallExpr *E, const PointerPlan &plan, const std::string &where);
 
   /**
-   * @brief True if the enclosing function passes the variable or member that stores E's value,
-   *        or any lvalue it is copied into (transitively), to library @c free or @c realloc.
+   * @brief True if the variable or member that stores E's value is in its enclosing function's
+   *        freedLvalues.
    */
   bool resultIsFreed(const clang::CallExpr *E) const;
+
+  /**
+   * @brief Lvalues whose value can reach a library @c free or @c realloc in @p func: each freed
+   *        argument, and every lvalue whose value is copied into one, transitively.
+   * Flow-insensitive; memoized.
+   */
+  const std::vector<StoreTarget> &freedLvalues(const clang::FunctionDecl *func) const;
 
   /**
    * @brief The statement a pointer call's storage must be hoisted above.
@@ -225,6 +240,8 @@ private:
   HavocBounds _Havoc;
   /** Memoized computeNoOp results; mutable so the const isNoOp can fill it. */
   mutable std::map<const clang::Stmt *, bool> _NoOpMemo;
+  /** Memoized freedLvalues results, per function. */
+  mutable std::map<const clang::FunctionDecl *, std::vector<StoreTarget>> _FreedLvalues;
   /** Statements already removed from the buffer, so eraseStmt stays idempotent. */
   std::set<const clang::Stmt *> _ErasedStmts;
   /** Functions with an unhavockable call, per Mode::Reject. */

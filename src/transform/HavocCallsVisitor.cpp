@@ -191,13 +191,6 @@ void eatTrailingSemicolon(clang::ASTContext *C, clang::Rewriter &rewriter, const
     rewriter.RemoveText(next->getLocation(), next->getLength());
 }
 
-// An lvalue naming a variable or a member chain within one (`v`, `s.a.b`, `s->buf`).
-struct StoreTarget {
-  const clang::VarDecl *base;                           // variable being initialized or assigned to
-  std::vector<const clang::FieldDecl *> fields;         // members path from base to lvalue
-  bool operator==(const StoreTarget &) const = default; // equality is defined by members
-};
-
 // used to identify the thing being freed
 std::optional<StoreTarget> lvalueTarget(const clang::Expr *E) {
   if (!E) return std::nullopt;
@@ -388,14 +381,25 @@ const clang::FunctionDecl *HavocCallsVisitor::enclosingFunction(const clang::Cal
   }
 }
 
-// does the stored result of @p E get passed to free/realloc in the enclosing function
 bool HavocCallsVisitor::resultIsFreed(const clang::CallExpr *E) const {
   std::optional<StoreTarget> target = storeTarget(E, *_C);
   const clang::FunctionDecl *func = enclosingFunction(E);
   if (!target || !func || !func->getBody()) return false;
+  const std::vector<StoreTarget> &freed = freedLvalues(func);
+  return std::find(freed.begin(), freed.end(), *target) != freed.end();
+}
 
-  std::vector<const clang::Expr *> freed;
-  std::vector<std::pair<StoreTarget, const clang::Expr *>> copies; // lvalue = expr
+const std::vector<StoreTarget> &
+HavocCallsVisitor::freedLvalues(const clang::FunctionDecl *func) const {
+  auto [it, inserted] = _FreedLvalues.try_emplace(func);
+  std::vector<StoreTarget> &freed = it->second;
+  if (!inserted) return freed;
+
+  std::vector<std::pair<StoreTarget, StoreTarget>> copies; // lhs = rhs, both lvalues
+  auto addCopy = [&](StoreTarget lhs, const clang::Expr *rhs) {
+    if (std::optional<StoreTarget> source = lvalueTarget(rhs))
+      copies.emplace_back(std::move(lhs), std::move(*source));
+  };
   std::vector<const clang::Stmt *> work{func->getBody()};
   while (!work.empty()) {
     const clang::Stmt *S = work.back();
@@ -408,38 +412,33 @@ bool HavocCallsVisitor::resultIsFreed(const clang::CallExpr *E) const {
       const clang::FunctionDecl *callee = call->getDirectCallee();
       if (!action && callee && callee->getIdentifier() && call->getNumArgs() > 0 &&
           (callee->getName() == "free" || callee->getName() == "realloc"))
-        freed.push_back(call->getArg(0));
+        if (std::optional<StoreTarget> arg = lvalueTarget(call->getArg(0)))
+          freed.push_back(std::move(*arg));
     } else if (const auto *assign = clang::dyn_cast<clang::BinaryOperator>(S)) {
       if (assign->getOpcode() == clang::BO_Assign)
         if (std::optional<StoreTarget> lhs = lvalueTarget(assign->getLHS()))
-          copies.emplace_back(std::move(*lhs), assign->getRHS());
+          addCopy(std::move(*lhs), assign->getRHS());
     } else if (const auto *declStmt = clang::dyn_cast<clang::DeclStmt>(S)) {
       for (const clang::Decl *D : declStmt->decls())
         if (const auto *var = clang::dyn_cast<clang::VarDecl>(D))
-          if (var->getInit())
-            copies.emplace_back(StoreTarget{var->getCanonicalDecl(), {}}, var->getInit());
+          if (var->getInit()) addCopy(StoreTarget{var->getCanonicalDecl(), {}}, var->getInit());
     }
     for (const clang::Stmt *child : S->children())
       work.push_back(child);
   }
 
-  // Every lvalue the result is copied into, transitively; flow-insensitive, so it
-  // over-approximates.
-  std::vector<StoreTarget> aliases{*target};
-  auto isAlias = [&](const std::optional<StoreTarget> &t) {
-    return t && std::find(aliases.begin(), aliases.end(), *t) != aliases.end();
+  auto isFreed = [&](const StoreTarget &t) {
+    return std::find(freed.begin(), freed.end(), t) != freed.end();
   };
   for (bool grew = true; grew;) {
     grew = false;
-    for (const auto &[lhs, value] : copies)
-      if (!isAlias(lhs) && isAlias(lvalueTarget(value))) {
-        aliases.push_back(lhs);
+    for (const auto &[lhs, rhs] : copies)
+      if (isFreed(lhs) && !isFreed(rhs)) {
+        freed.push_back(rhs);
         grew = true;
       }
   }
-  for (const clang::Expr *arg : freed)
-    if (isAlias(lvalueTarget(arg))) return true;
-  return false;
+  return freed;
 }
 
 const clang::Stmt *HavocCallsVisitor::hoistAnchor(const clang::CallExpr *E, bool &discarded) const {
