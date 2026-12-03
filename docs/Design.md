@@ -112,22 +112,12 @@ bulk-filled. Storage is on the stack, except for the freed pointer returns descr
 ### Pointer Depth
 
 `havocPointerDepth` (default 1) bounds how far pointers *inside* storage are initialized.
-Each one (a `T **` element, a record's pointer field, through embedded records and field
-arrays) becomes a child plan with storage of its own, one row per parent element, and is
-assigned after the fill, so no pointer value the callee dereferences is ever a raw nondet.
-A pointer that would need storage past the bound makes the whole plan non-viable: the
-function is not harnessed, or a pointer-returning call is rejected. It is deliberately not
-set to `0`, which would plant a NULL dereference the input never had. A recursive type
-(`struct Node { struct Node *next; }`) is therefore never viable at any finite depth.
-
-Also non-viable, wherever they would need planning: a function-pointer field, a pointer
-inside a union (assigning one member would clobber its siblings), a `const` pointer member
-(it can't be assigned after the fill), and a record with a flexible array member (see
-"What Is Not Supported").
-
-Depth 0 is the generic pointer model: storage keeps its typed shape, so `clampIntegers`
-still matches its element count, but it is always bulk-filled and no pointer inside it is
-planned or assigned — those bytes stay nondet.
+Each one (a `T **` element, a record's pointer field) gets storage of its own, one row per
+parent element, assigned after the fill. A pointer past the bound makes the whole plan
+non-viable rather than being set to `0`, which would plant a NULL dereference; recursive
+types are therefore never viable. Function-pointer fields, pointers inside unions, `const`
+pointer members and flexible array members are non-viable too. Depth 0 is the generic
+model: typed, bulk-filled storage whose inner pointers stay nondet.
 
 A struct or union tag first named inside a parameter list (`void f(struct Rect *r)`) has
 *prototype scope*, invisible outside that declaration, so a harness cast to it would
@@ -220,66 +210,21 @@ pointer return whose value is discarded is dropped.
 
 ### Memory Tracking
 
-Pointer storage is created in two places: the storage that replaces a havocked pointer
-return inside a function body, and the storage the generated `main` passes for each
-pointer parameter. Both are stack arrays by default. The memory-safety properties
-(`valid-free`, `valid-memtrack`, `valid-memcleanup`) depend on where that storage lives,
-so the choice of stack or heap decides which memory errors a benchmark can contain.
+Pointer storage is on the stack, except where that would plant a memory error the input
+did not have. Hiding a real one is accepted for now.
 
-The guiding rule is that the transform must not plant a memory error in a function's
-own code that the input program did not have. Hiding a real one is accepted for now.
-
-**Havocked returns.** When the enclosing function passes the stored result to library
-`free` or `realloc`, the code treats it as owned heap memory, so stack storage would
-turn a correct free into an invalid one. In that case the storage is allocated with
-`malloc` instead:
-
-```c
-// input                          // output
-char *buf = fetch();              char *__hret0 = malloc(sizeof(char) * __HAVOC_STR_MAX);
-...                               char *buf = __havoc_cstring_fill(__hret0, __HAVOC_STR_MAX);
-free(buf);                        ...
-                                  free(buf);
-```
-
-The check (`HavocCallsVisitor::resultIsFreed`) finds where the call's value is stored:
-the variable it initializes, or the variable or member chain (`s->buf`, `s.buf`) it is
-assigned to, through parentheses, casts and the arms of a conditional. It then looks
-for a library `free`/`realloc` in the same function whose argument names that location,
-or a local copied from it in one step (`p = buf; free(p);`). Declarations are compared,
-never names. A free inside another in-file function is ignored, since that call is
-havocked away. Only the top-level storage moves to the heap; storage for pointers
-inside it stays on the stack. SV-COMP assumes `malloc` never fails, so no NULL check is
-emitted.
-
-Every other return keeps stack storage. Always using the heap would plant leaks the
-input never had, for example for a callee that returns a pointer into a static buffer.
-Two gaps are accepted:
-
-- Heap storage freed on some paths and returned or kept on others leaks. The input
-  would have handed that memory to its caller.
-- A real callee that allocates its result, called by code that never frees it, is a
-  real leak in the input. Stack storage hides it. Exposing it requires knowing what the
-  callee does, which is interprocedural by definition. When that lands, the decision
-  gains a callee side (heap when the callee returns memory it allocated) next to the
-  caller-side free check.
-
-**The harness boundary.** The generated `main` stands in for an unknown caller, and no
-attempt is made to honor the ownership contract between a target and its callers:
-
-- A target that frees its pointer parameter (`void destroy(T *p) { free(p); }`) is
-  passed stack storage, so the verifier reports an invalid free.
-- A target that returns memory it allocated has that pointer discarded by `main`, so
-  the verifier reports a leak.
-
-Both are deliberate. Intraprocedurally, a benchmark is about the function alone, and
-the caller's half of the contract (passing heap memory, freeing the result) is not part
-of it. A verifier finding at that boundary is a fact about what the function does with
-arbitrary inputs, and the benchmark is valid. Fixing either case would also need
-knowledge the harness does not have: heap-allocating a parameter freed only on some
-paths makes the harness leak it on the others, and freeing a returned pointer is only
-sound when the target really returns owned heap memory rather than a static buffer or a
-pointer into its own argument.
+- **Freed returns get heap storage.** If the enclosing function passes a havocked return
+  to library `free`/`realloc` (`HavocCallsVisitor::resultIsFreed`), stack storage would
+  make a correct free invalid, so the top-level storage is `malloc`'d instead. The check
+  follows the variable or member the result is stored in, and every lvalue it is copied
+  into, flow-insensitively. Always using the heap would plant leaks (a callee returning a
+  static buffer), so every other return stays on the stack.
+- **Accepted gaps.** Heap storage freed on only some paths leaks; a real callee that
+  allocates a result the caller never frees has its leak hidden. Both need
+  interprocedural analysis.
+- **The harness is an unknown caller.** A target that frees its pointer parameter, or
+  returns memory `main` discards, is left as-is: the caller's half of the ownership
+  contract isn't part of the benchmark, so a finding there is a fact about the function.
 
 ### Rejected Calls
 
@@ -353,30 +298,13 @@ subdirectory that still matches more than one candidate just takes the closest o
 
 ### Preprocessing Late, Not Early
 
-The pipeline preprocesses once, at the end (`Verifier::preprocess`, `clang -E -P`). Filter
-and Transform both work on real source with `#include`s intact. Preprocessing before
-Transform instead would make `IncludeFinder`, `StdHeaders`/`AddStdIncludesConsumer`,
-`HeaderClosure` and `pointeeFwdDecl` unnecessary, since they exist only because local
-headers do not survive into the output. It is declined anyway, on two grounds:
-
-- **`-E` is lossy and host-dependent.** It belongs downstream of everything that reasons
-  about the input. Preprocessing at the end already broke a majority of CBMC runs through
-  glibc's `_FloatNN` typedefs, which was repairable (`stripNoiseTypedefs`) only because the
-  `.i` has no dependents.
-- **The `.c` has to stay readable.** It is what a human audits; the verifier reads the
-  `.i`.
-
-The strongest argument for preprocessing early, that it replaces name-based guessing with
-real definitions, is answered by header closure instead: definitions are inlined from
-their own source spelling, so a header struct is sized `sizeof(T)`. Macro expansion is not
-needed for havocking either, since a call inside a macro is rewritten where its text is
-written (see "What Is Not Supported").
-
-Two arguments against it do not hold and should not be relied on. Harness gating would
-survive, because `isInMainFile` honours `# N` linemarkers, so `-E` *without* `-P` already
-excludes header functions. And it is not an AST-cost question: measured on 40 files,
-source and `.i` transform in the same time. The decision is cheap to reverse — a flag
-change plus deletions.
+The pipeline preprocesses once, at the end (`Verifier::preprocess`). Preprocessing before
+Transform would make `IncludeFinder`, `StdHeaders`, `HeaderClosure` and `pointeeFwdDecl`
+unnecessary, but it is declined: `-E` is lossy and host-dependent (glibc's `_FloatNN`
+typedefs already broke CBMC runs, fixable only because the `.i` has no dependents), and
+the `.c` must stay readable for human audit. Header closure already supplies real
+definitions, and calls inside macros are rewritten where they are written. Harness gating
+and AST cost are not reasons against it; the decision is cheap to reverse.
 
 ### Preprocessor-Gated Code
 
@@ -428,22 +356,12 @@ to a verifier run.
 
 ### One Benchmark per Harnessed Function
 
-`MainGenConsumer` emits each harnessed call, together with its argument setup, as its own
-top-level `{ ... }` block of the generated `main`, ending in the call. Verify's
-`HarnessSplitConsumer` cuts the reparsed file around those blocks into a shared head (everything
-before the first block), a shared tail (everything after the last), and one block per
-target, skipping any target `VerifyFunctionsConsumer` rejected on the re-check.
-
-`Verifier::verifyFile` then writes one benchmark per surviving block,
-`<stem>__<target>.c` = head + that block + tail, each with its own `.yml` (properties
-selected from that target's counts alone) and `.i`. A single compile check covers them
-all: the combined file (head + every block + tail) is written and checked first, and
-since each benchmark is that file minus whole blocks, it compiles if the combined one does.
-The combined file is then deleted, unless it failed the check with `keepCompilesOnly=false`,
-in which case it is kept for inspection with no task file or `.i`.
-
-Because properties come from the target's counts alone, a benchmark is never tagged with a
-property (say `termination`) that only a sibling function's loops motivated.
+`MainGenConsumer` emits each harnessed call with its setup as a top-level `{ ... }` block
+of `main`. Verify's `HarnessSplitConsumer` splits the file into a shared head, tail, and
+one block per target that passed the re-check, and `Verifier::verifyFile` writes
+`<stem>__<target>.c` = head + block + tail, each with its own `.yml` and `.i`. Properties
+come from that target's counts alone. One compile check of the combined file covers every
+split, since each is that file minus whole blocks.
 
 ### Empty Benchmark Discard
 
