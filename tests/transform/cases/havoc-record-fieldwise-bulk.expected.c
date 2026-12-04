@@ -52,7 +52,7 @@ int wide(struct Wide *w) { return w->x > 0; }
 
 int main(void) {
   {
-    struct Rect __h0[__HAVOC_ARRAY_ELEMS];
+    struct Rect __h0[1];
     __VERIFIER_nondet_memory(__h0, sizeof(__h0));
     area(__h0);
   }
@@ -62,17 +62,17 @@ int main(void) {
     pick(__h1);
   }
   {
-    struct Tagged __h2[__HAVOC_ARRAY_ELEMS];
+    struct Tagged __h2[1];
     __VERIFIER_nondet_memory(__h2, sizeof(__h2));
     tagged(__h2);
   }
   {
-    struct Fixed __h3[__HAVOC_ARRAY_ELEMS];
+    struct Fixed __h3[1];
     __VERIFIER_nondet_memory(__h3, sizeof(__h3));
     fixed(__h3);
   }
   {
-    struct Wide __h4[__HAVOC_ARRAY_ELEMS];
+    struct Wide __h4[1];
     __VERIFIER_nondet_memory(__h4, sizeof(__h4));
     wide(__h4);
   }

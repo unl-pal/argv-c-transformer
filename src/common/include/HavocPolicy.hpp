@@ -9,6 +9,7 @@
 #include <clang/AST/Decl.h>
 #include <clang/AST/Type.h>
 #include <clang/Basic/SourceManager.h>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -58,6 +59,7 @@ struct PointerPlan {
   PointerShape shape = PointerShape::Opaque;
   bool viable = false;
   std::string fwdDecl; ///< For an opaque pointee.
+  std::optional<uint64_t> elems; ///< Element count to use instead of the shape's default.
   std::vector<PointerPlan>
       fields; ///< Pointers inside each element, assigned after the nondet fill.
   /// Fills that, with @c fields, cover every element; nullopt to fill in bulk with @c
@@ -73,6 +75,12 @@ struct PointerPlan {
  */
 PointerPlan planPointer(clang::QualType QT, const clang::SourceManager &mgr,
                         const HavocBounds &havoc);
+
+/**
+ * @brief The element count of @p plan's top-level storage: a literal, or the
+ * @c __HAVOC_* macro for its shape.
+ */
+std::string storageElementCount(const PointerPlan &plan);
 
 /**
  * @brief A pointer havocked in statement position: setup plus the argument.

@@ -53,17 +53,17 @@ int sum_values(struct Node *nodes, int n) {
 
 int main(void) {
   {
-    struct Node __h0[__HAVOC_ARRAY_ELEMS];
+    struct Node __h0[1];
     __VERIFIER_nondet_memory(__h0, sizeof(__h0));
     second_value(__h0);
   }
   {
-    struct Named __h1[__HAVOC_ARRAY_ELEMS];
+    struct Named __h1[1];
     __VERIFIER_nondet_memory(__h1, sizeof(__h1));
     name_len(__h1);
   }
   {
-    char *__h2[__HAVOC_ARRAY_ELEMS];
+    char *__h2[1];
     __VERIFIER_nondet_memory(__h2, sizeof(__h2));
     first_arg(__h2);
   }
@@ -84,7 +84,7 @@ int main(void) {
     struct Node __h5[__HAVOC_ARRAY_ELEMS];
     __VERIFIER_nondet_memory(__h5, sizeof(__h5));
     int __h6 = __VERIFIER_nondet_int();
-    if (__h6 < 0 || __h6 >= __HAVOC_ARRAY_ELEMS) abort();
+    if (__h6 < 0 || __h6 >= (__HAVOC_ARRAY_ELEMS + 1)) abort();
     sum_values(__h5, __h6);
   }
   if (0) reach_error();
