@@ -11,6 +11,7 @@
 #define CALLER(name) int name(int v) { return __VERIFIER_nondet_int() + 1; }
 #define WRAP(f) (f(1) + 1)
 #define TRACE(x) do {  } while (0)
+#define PAUSE(x) (((void)0))
 
 int helper(int x) { return x * 2; }
 int validate(int x) { return x > 0; }
@@ -20,11 +21,12 @@ void log_it(int x) { (void)x; }
 int in_arg(int v) { return MAX(__VERIFIER_nondet_int(), 3); }
 
 // A call that is a whole macro use is rewritten at that use; a void one is dropped with its `;`
-// as a statement, and becomes ((void)0) inside an expression.
+// as a statement, and becomes ((void)0) inside an expression or a #define body like PAUSE's.
 int whole_use(int v) {
   
   int w = (((void)0), 1);
   TRACE(v);
+  PAUSE(v);
   return __VERIFIER_nondet_int() + w;
 }
 

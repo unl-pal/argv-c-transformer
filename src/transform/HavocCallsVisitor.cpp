@@ -374,9 +374,10 @@ bool HavocCallsVisitor::havocPointerReturn(clang::CallExpr *E, const PointerPlan
   PointerStorage store = renderPointerStorage(plan, stub, returnType.getAsString(),
                                               /*indent=*/"");
 
+  _Rewriter.ReplaceText(E->getSourceRange(),
+                        store.arg); // before the insert, which may share its start
   _Rewriter.InsertText(anchor->getBeginLoc(), store.decls, /*InsertAfter=*/false,
                        /*indentNewLines=*/true);
-  _Rewriter.ReplaceText(E->getSourceRange(), store.arg);
 
   if (!plan.fwdDecl.empty()) _NeededFwdDecls->insert(plan.fwdDecl);
   debugLog(4, "[transform] " + where + ": havocked pointer call -> stack " + stub);
@@ -389,16 +390,17 @@ void HavocCallsVisitor::dropMacroSpelledCall(const clang::CallExpr *E,
   if (!_RewrittenSpellings.insert(mgr.getFileOffset(text.getBegin())).second) return;
   bool discarded = false;
   hoistAnchor(E, discarded);
-  if (!discarded) { // the value feeds an expression, e.g. (LOG(v), 1)
-    _Rewriter.ReplaceText(text, "((void)0)");
-    return;
-  }
-  _Rewriter.RemoveText(text);
   const char *after = mgr.getCharacterData(text.getEnd());
   unsigned skip = 0;
   while (after[skip] == ' ' || after[skip] == '\t')
     ++skip;
-  if (after[skip] == ';') _Rewriter.RemoveText(text.getEnd().getLocWithOffset(skip), 1);
+  // Without a `;` after it the text is part of an expression, e.g. a #define body `(u.f(n))`.
+  if (!discarded || after[skip] != ';') {
+    _Rewriter.ReplaceText(text, "((void)0)");
+    return;
+  }
+  _Rewriter.RemoveText(text);
+  _Rewriter.RemoveText(text.getEnd().getLocWithOffset(skip), 1);
 }
 
 // Idempotent: re-removing an already-erased range confuses the Rewriter's delta bookkeeping.

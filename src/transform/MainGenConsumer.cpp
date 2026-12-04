@@ -36,7 +36,8 @@ void MainGenConsumer::HandleTranslationUnit(clang::ASTContext &Context) {
   std::vector<const clang::FunctionDecl *> defined;
   for (clang::Decl *decl : Context.getTranslationUnitDecl()->decls()) {
     const auto *func = llvm::dyn_cast<clang::FunctionDecl>(decl);
-    if (!func || !mgr.isInMainFile(func->getLocation())) continue;
+    if (!func || func->isImplicit() || !mgr.isInMainFile(func->getLocation()))
+      continue; // implicit decls (e.g. log() named by `T *log;`, T unknown) have no text to remove
     if (func->isMain())
       _Rewriter.ReplaceText(func->getNameInfo().getSourceRange(), "original_main");
     if (func->isThisDeclarationADefinition()) {

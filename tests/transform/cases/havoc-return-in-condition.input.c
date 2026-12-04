@@ -14,3 +14,6 @@ int cond_while(void) {
     return 2;
   return 0;
 }
+
+// The call is the statement's first token, so the storage is inserted where the call starts.
+void stmt_start(int v) { acquire()[0] = v; }
