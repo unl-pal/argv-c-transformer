@@ -256,6 +256,7 @@ void useBulkFill(PointerPlan &plan) {
 }
 
 std::string elementCount(const PointerPlan &plan) {
+  if (plan.elems) return std::to_string(*plan.elems);
   switch (plan.shape) {
   case PointerShape::Array:
     return std::to_string(llvm::cast<clang::ConstantArrayType>(plan.type->getAsArrayTypeUnsafe())
@@ -465,3 +466,5 @@ PointerStorage renderPointerStorage(const PointerPlan &plan, const std::string &
   }
   return out;
 }
+
+std::string storageElementCount(const PointerPlan &plan) { return elementCount(plan); }

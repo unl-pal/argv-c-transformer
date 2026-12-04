@@ -1,0 +1,84 @@
+#include <string.h>
+
+// A constant loop bound sizes the storage exactly; the unrelated integer is not clamped.
+int sum64(int *a, int scale) {
+  int s = 0;
+  for (int i = 0; i < 64; i++) s += a[i];
+  return s * scale;
+}
+
+// A constant index past the default grows the storage.
+int last(int *a) { return a[99]; }
+
+// n + 1 is indexed, so n stays one below the storage size.
+int next(int *a, int n) { return a[n + 1]; }
+
+// An inclusive bound indexes n itself.
+int inclusive(int *a, int n) {
+  int s = 0;
+  for (int i = 0; i <= n; i++) s += a[i];
+  return s;
+}
+
+// A library length bounds the bytes it touches in both buffers.
+void copy(char *dst, const char *src, unsigned long n) { memcpy(dst, src, n); }
+
+// Each integer is clamped against the pointer it indexes.
+int pair(int a[4], int *b, int i, int j) { return a[i] + b[j]; }
+
+// Stepping the pointer can't be followed; n controls the loop that uses it, so only n is clamped.
+int walk(int *a, int n, int k) {
+  int s = 0;
+  while (n-- > 0) s += *a++;
+  return s + k;
+}
+
+// Raising a bounding integer drops its link, but it still reaches the index.
+int raised(int *a, int n) {
+  n++;
+  return a[n];
+}
+
+// Indices still link when other uses can't be followed; k reaches nothing and is left alone.
+int partial(int *a, int n, int k) {
+  int *b = a + 1;
+  return a[n] + b[0] + k;
+}
+
+// An integer in an index the analysis can't bound is clamped to the smallest storage.
+int scaled(int *a, int n, int k) { return a[n * 2] + k; }
+
+// An integer indexing a local array is clamped to its length, alongside the pointer it indexes.
+int local(int *a, int i, int j) {
+  int buf[4] = {0};
+  return buf[i] + a[j];
+}
+
+int table[10];
+
+// A global array bounds its index, through a loop limit too.
+int global(int *a, int n) {
+  int s = a[0];
+  for (int i = 0; i < n; i++) s += table[i];
+  return s;
+}
+
+struct Rec {
+  int vals[3];
+};
+
+// A field array bounds its index; each dimension of a 2-D array bounds its own.
+int field(struct Rec *r, int i, int g[2][5], int x, int y) { return r->vals[i] + g[x][y]; }
+
+// A library length into a local buffer bounds it.
+void into(char *src, int n) {
+  char buf[16];
+  memcpy(buf, src, n);
+}
+
+// An index into storage of unknown size can't be bounded, so the reaching integer is clamped.
+int *cursor;
+int unknown(int *a, int n) { return a[0] + cursor[n]; }
+
+// sizeof is not evaluated, so its index bounds nothing.
+unsigned long measure(int *a, int n) { return sizeof(a[n]); }
