@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "IndexUsage.hpp"
+#include "ValueFlow.hpp"
 
 #include <clang/AST/Expr.h>
 #include <clang/AST/ParentMap.h>
@@ -60,8 +61,14 @@ public:
   Analyzer(const clang::FunctionDecl *func, clang::ASTContext &C,
            const std::map<const clang::VarDecl *, int64_t> &fixed)
       : _C(C), _Fixed(fixed), _Body(func->getBody()), _PM(_Body), _HasLabel(containsLabel(_Body)) {
-    for (unsigned i = 0; i < func->getNumParams(); ++i)
+    std::vector<const clang::VarDecl *> pointers;
+    for (unsigned i = 0; i < func->getNumParams(); ++i) {
       _Position[func->getParamDecl(i)] = i;
+      if (func->getParamDecl(i)->getType()->isAnyPointerType())
+        pointers.push_back(func->getParamDecl(i));
+    }
+    for (auto [alias, root] : exclusiveCopies(collectStores(_Body), pointers))
+      _Aliases[alias] = _Position.at(llvm::cast<clang::ParmVarDecl>(root));
   }
 
   bool TraverseUnaryExprOrTypeTraitExpr(clang::UnaryExprOrTypeTraitExpr *,
@@ -103,7 +110,7 @@ public:
     if (!pos) pos = pointerParam(E->getDecl());
     if (!pos) return true;
     auto [use, parent] = climb(E);
-    if (writeOf(use, parent) != Write::Raises) return true;
+    if (writeOf(use, parent) != Write::Raises || isAliasCopy(parent)) return true;
     std::optional<int64_t> by = raisedBy(parent, E->getDecl());
     if (by && !inLoop(parent)) _Shift[*pos] += *by;
     else
@@ -231,6 +238,14 @@ private:
     unsigned id = call ? call->getBuiltinCallee() : 0;
     return id == clang::Builtin::BI__builtin_object_size ||
            id == clang::Builtin::BI__builtin_dynamic_object_size;
+  }
+
+  /// True if @p parent stores into an alias, which only ever copies its param.
+  bool isAliasCopy(const clang::Stmt *parent) const {
+    const auto *assign = llvm::dyn_cast_or_null<clang::BinaryOperator>(parent);
+    if (!assign || assign->getOpcode() != clang::BO_Assign) return false;
+    std::optional<StoreTarget> lhs = lvalueTarget(assign->getLHS());
+    return lhs && lhs->fields.empty() && _Aliases.count(lhs->base);
   }
 
   bool isLibraryCallee(const clang::FunctionDecl *callee) const {
@@ -494,7 +509,11 @@ private:
     return it->second;
   }
 
+  /// @p decl's position if it is a pointer param, or the param's if it is an alias of one.
   std::optional<unsigned> pointerParam(const clang::ValueDecl *decl) const {
+    if (auto alias = _Aliases.find(llvm::dyn_cast_or_null<clang::VarDecl>(decl));
+        alias != _Aliases.end())
+      return alias->second;
     std::optional<unsigned> pos = position(decl);
     return pos && decl->getType()->isAnyPointerType() ? pos : std::nullopt;
   }
@@ -556,6 +575,8 @@ private:
   mutable std::set<const clang::VarDecl *> _Evaluating;
   mutable unsigned _Depth = 0;
   std::map<const clang::ParmVarDecl *, unsigned> _Position;
+  std::map<const clang::VarDecl *, unsigned>
+      _Aliases; ///< Local -> position of the param it copies.
   bool _HasLabel;
   std::map<unsigned, int64_t> _Shift; ///< Param -> the constants its raises add, summed.
   std::set<unsigned> _Dropped;        ///< Params raised by anything but a constant, or in a loop.

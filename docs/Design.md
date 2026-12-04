@@ -121,8 +121,9 @@ from parameter types or names. Each clamp is a caller assumption (see above).
   loop, by a non-constant, or by reassignment drops the parameter's links instead.
 - **A file-scope integer nothing writes is a constant.** A benchmark is a closed program,
   so `static int SIZE = 16;` bounds an index exactly as `16` would.
-- Aliases (`T *q = p;`) and byte-view casts (`(unsigned char *)p`) are not followed, so
-  their indices bound nothing.
+- **A local that only copies a pointer parameter is that parameter.** `T *q = p; q[n]`
+  links `n` to `p`. Byte-view casts (`(unsigned char *)p`) are not followed, so their
+  indices bound nothing.
 
 ### Pointer Shapes
 

@@ -210,6 +210,26 @@ int twice(int *a, int n) {
   return s;
 }
 
+// A local that only ever copies the pointer is followed as the pointer.
+int alias_sum(int *a, int n) {
+  int *p;
+  p = a;
+  int *q = p;
+  int s = 0;
+  for (int i = 0; i < n; i++) s += q[i];
+  return s;
+}
+
+// A call Clang couldn't resolve has no prototype, so n is no length.
+int unresolved(char *s, int n) { return measure(s, n, UNDEFINED_FLAG); }
+
+// Stepping an alias shifts the param it copies.
+int alias_step(int *a, int n) {
+  int *q = a;
+  q++;
+  return q[n];
+}
+
 int main(void) {
   {
     int __h0[64];
@@ -450,6 +470,26 @@ int main(void) {
     int __h58 = __VERIFIER_nondet_int();
     if (__h58 < 0 || __h58 >= (__HAVOC_ARRAY_ELEMS - 1)) abort();
     twice(__h57, __h58);
+  }
+  {
+    int __h59[__HAVOC_ARRAY_ELEMS];
+    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
+      __h59[__i0] = __VERIFIER_nondet_int();
+    int __h60 = __VERIFIER_nondet_int();
+    if (__h60 < 0 || __h60 >= (__HAVOC_ARRAY_ELEMS + 1)) abort();
+    alias_sum(__h59, __h60);
+  }
+  {
+    char __h61[__HAVOC_STR_MAX];
+    unresolved(__havoc_cstring_fill(__h61, __HAVOC_STR_MAX), __VERIFIER_nondet_int());
+  }
+  {
+    int __h62[__HAVOC_ARRAY_ELEMS];
+    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
+      __h62[__i0] = __VERIFIER_nondet_int();
+    int __h63 = __VERIFIER_nondet_int();
+    if (__h63 < 0 || __h63 >= (__HAVOC_ARRAY_ELEMS - 1)) abort();
+    alias_step(__h62, __h63);
   }
   if (0) reach_error();
   return 0;

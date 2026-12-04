@@ -48,7 +48,8 @@ inline uint64_t elementBytes(clang::QualType pointer, const clang::ASTContext &C
 /**
  * @brief Analyses how one translation unit's function bodies index memory.
  * File-scope integers with a constant initializer that nothing in the
- * translation unit writes count as constants.
+ * translation unit writes count as constants, and a local that only ever
+ * holds a copy of a pointer param counts as that param.
  */
 class IndexUsageAnalyzer {
 public:

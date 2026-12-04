@@ -202,3 +202,23 @@ int twice(int *a, int n) {
   for (int i = 0; i < n; i++) s += a[i];
   return s;
 }
+
+// A local that only ever copies the pointer is followed as the pointer.
+int alias_sum(int *a, int n) {
+  int *p;
+  p = a;
+  int *q = p;
+  int s = 0;
+  for (int i = 0; i < n; i++) s += q[i];
+  return s;
+}
+
+// A call Clang couldn't resolve has no prototype, so n is no length.
+int unresolved(char *s, int n) { return measure(s, n, UNDEFINED_FLAG); }
+
+// Stepping an alias shifts the param it copies.
+int alias_step(int *a, int n) {
+  int *q = a;
+  q++;
+  return q[n];
+}
