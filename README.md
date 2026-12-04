@@ -188,8 +188,8 @@ reads zstd. The result does not depend on the machine that built it, so it can
 be copied to others.
 
 `argv-c` finds either location on its own, relative to its binary. To use a
-sysroot elsewhere, set `sysroot=<dir>` under `[File Settings]` or export
-`ARGV_SYSROOT=<dir>` (the config key wins). Every clang invocation then gets
+sysroot elsewhere, set `sysroot=<dir>` under `[File Settings]`. Every clang
+invocation then gets
 `--sysroot` and `--target=x86_64-linux-gnu`:
 
 - The host's `/usr/include` is no longer searched, so sources that include
@@ -198,7 +198,7 @@ sysroot elsewhere, set `sysroot=<dir>` under `[File Settings]` or export
 - Benchmarks are parsed for x86_64 Linux, the platform SV-COMP runs on, which
   fixes `char` signedness, `long double` and `va_list` regardless of the host.
 
-Set `sysroot=host` (or `ARGV_SYSROOT=host`) to generate with the host's own
+Set `sysroot=host` to generate with the host's own
 headers instead: macOS uses the Xcode SDK, Linux uses `/usr/include`. On a
 non-x86_64 host that also means the host's target, so `char` signedness and
 `long double` differ from SV-COMP's and `argv-c` warns. It also warns when no
