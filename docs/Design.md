@@ -70,16 +70,75 @@ Shapes" and "Pointer Depth" below). A function taking a non-viable pointer is
 body-stripped like any other. The filter gates on the same classifier the transform
 uses, so a pointer-param function survives filtering exactly when the harness can call it.
 
-An integer parameter alongside a pointer parameter is clamped rather than left as a raw
-nondet value: `MainGenConsumer::genCallHarness` bounds it with `if (n < 0 || n >= K)
-abort();` (the signedness check dropped for unsigned types), where `K` is the fewest
-elements in any pointer parameter's storage: `N` for a declared `T[N]`, else
-`__HAVOC_ARRAY_ELEMS` (a mix emits `(N < __HAVOC_ARRAY_ELEMS ? N : __HAVOC_ARRAY_ELEMS)`
-so the macro stays retunable). This
-sidesteps guessing which parameter is "the length" from its name — every integer is
-bounded by the element count of the storage that was actually declared for the pointer
-parameters, so a genuinely-undersized block can't be indexed out of bounds regardless of
-which parameter the callee treats as a length.
+### Index Usage
+
+Storage size and integer clamping are both driven by how the body indexes its pointer
+parameters (`IndexUsageAnalyzer`, `src/transform/IndexUsage.cpp`). For each pointer
+parameter `p` it records the largest constant index (`p[7]`, `*p`, `p->f`, or a loop
+`for (i = 0; i < 64; i++) p[i]`), and every integer parameter `n` that bounds an index,
+with an offset: directly (`p[n + 1]`), as a `for` limit (`i < n`, `i <= n`, or the start
+of a down-counting loop), or as an integer argument of a library call taking `p`
+(`memcpy(p, q, n)`). Calls to in-file functions are havocked away, so passing `p` to one
+is not a use.
+
+An index is bounded by its largest value: a constant, or one integer parameter plus a
+constant, through `+` and `-` a constant. `#define` constants need nothing special, since
+they are literals by the time an AST exists. The only local that has a bound is the
+variable of an up-counting `for` loop that initialises it and writes it nowhere but its
+step: the limit in its condition (`i < n` gives `n - 1`, `i <= n` gives `n`). Any other
+index gives up.
+
+- **Sizing.** Constant evidence sizes `p`'s storage exactly when everything about `p` is
+  understood: the analysis is conclusive, no integer bounds `p`, and no library call
+  receives it (a library call may read past the indices the body names). Otherwise
+  evidence only grows storage past the shape's default, never shrinks it. A declared
+  `T[N]` is only ever grown. A `CString` gets one byte more than its largest index,
+  because `__havoc_cstring_fill` terminates the last byte. Nothing caps the size: a
+  constant index states what any real caller must provide, and a smaller buffer would
+  plant an out-of-bounds access the input never had.
+- **Clamping.** Each linked integer is bounded so its largest index stays inside its own
+  pointer's storage: `if (n < 0 || n >= K - offset) abort();` (the signedness check
+  dropped for unsigned types), one condition per pointer it indexes. This holds whether
+  or not the analysis is conclusive: a link is positive evidence, and uses the analysis
+  could not follow don't undo it. In a conclusive function, integers that index nothing
+  are left as raw nondet values.
+- **Inconclusive fallback.** When a pointer escapes (assigned, stepped with `p++`,
+  returned, cast, a ternary branch, an indirect call), an index has no recognisable
+  bound (a `while` counter, `p[i * 2]`), or a bounding integer is raised or reassigned
+  (which also drops its links), the unlinked integers might still index something. The
+  `clampUnlinked` setting picks which of them are clamped to `K`, the fewest elements in
+  any pointer parameter's storage (`N` for `T[N]` or an evidence size, else
+  `__HAVOC_ARRAY_ELEMS`; a mix emits `(N < __HAVOC_ARRAY_ELEMS ? N : __HAVOC_ARRAY_ELEMS)`
+  so the macro stays retunable):
+  - `reaching` (default): integers written in an index, a pointer offset or an external
+    call alongside a pointer parameter, or in the condition of a loop whose body uses
+    one (`while (n-- > 0) s += *p++;`). A raised linked integer is always reaching.
+  - `all`: every integer, which never plants an out-of-bounds access the harness
+    invented but clamps flags and counts that index nothing.
+  - `none`: only linked integers, faithful to the function's own contract but open to
+    out-of-bounds false alarms from an index the analysis couldn't follow.
+
+  Measured over 228 repositories (21,488 harnessed functions with a pointer and an
+  integer parameter), the analysis is conclusive for 48%. In the inconclusive half, 7% of
+  integers are linked, 16% reach an access without a link, and 77% appear in no index
+  expression at all, which is what `all` over-constrains.
+
+Possible improvements, in rough order of payoff:
+
+- **Byte-view casts** (`(unsigned char *)p`) are the largest remaining inconclusive
+  cause (24% of inconclusive functions). Following one means rescaling every index by
+  the element-size ratio, and storage is sized in the pointer's own element type, so it
+  is left inconclusive for now.
+- **Indirect reach.** `reaching` only sees an integer written directly in the access
+  (or loop condition); `int len = n; p[len * 2]` is not reaching.
+- **Pointer copies** (`T *q = p;`, `T *end = p + n;`, `return p;`) give up.
+
+Guards are not analysed: in `n < 2 ? a[n] : 0` the clamp still bounds `n` by `a`'s
+size. That over-constrains, which only ever removes behaviour; it never adds an
+out-of-bounds access. Only parameters are analysed. Indexing through record fields at
+depth >= 1 (`b->data[i]` bounded by `b->len`) and through havocked-return storage would
+use the same classifier, but would need the bound placed on a field after the fill or on
+a hoisted local.
 
 ### Pointer Shapes
 
