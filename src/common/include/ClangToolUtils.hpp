@@ -23,6 +23,7 @@
 #include <llvm/ADT/IntrusiveRefCntPtr.h>
 #include <llvm/Support/CommandLine.h>
 #include <llvm/Support/Error.h>
+#include <llvm/Support/FileSystem.h>
 #include <llvm/Support/raw_ostream.h>
 #include <optional>
 #include <sstream>
@@ -54,14 +55,117 @@ inline std::optional<std::string> readCommandOutput(const char *cmd) {
   return result.empty() ? std::nullopt : std::optional<std::string>(result);
 }
 
-/** @brief Returns the macOS SDK sysroot (system C headers live inside the SDK there, not
+/** @brief Returns the macOS SDK path (system C headers live inside the SDK there, not
  * /usr/include), or nullopt on non-Apple platforms or if xcrun fails. */
-inline std::optional<std::string> getSysroot() {
+inline std::optional<std::string> getAppleSdkPath() {
 #ifndef __APPLE__
   return std::nullopt;
 #else
   return readCommandOutput("xcrun --show-sdk-path 2>/dev/null");
 #endif
+}
+
+/** @brief Process-global system-header root set by {@code configureSysroot} ("" = platform
+ * default). */
+inline std::string &globalSysroot() {
+  static std::string sysroot;
+  return sysroot;
+}
+
+/** @brief Directory name of the pinned sysroot that scripts/make-sysroot.sh builds. */
+inline const std::string kPinnedSysrootName = "ubuntu-24.04-amd64";
+
+/**
+ * @brief The pinned sysroot relative to @p exeDir: installed under
+ * {@code <prefix>/share/argv-c/sysroot}, or in a build tree's {@code <repo>/sysroot}. nullopt if
+ * neither holds one.
+ */
+inline std::optional<std::string> findPinnedSysroot(const std::filesystem::path &exeDir) {
+  for (const char *parent : {"../share/argv-c/sysroot", "../sysroot"}) {
+    std::filesystem::path dir = (exeDir / parent / kPinnedSysrootName).lexically_normal();
+    std::error_code ec;
+    if (std::filesystem::exists(dir / "usr" / "include" / "stdio.h", ec)) return dir.string();
+  }
+  return std::nullopt;
+}
+
+/** @brief Directory of the running executable, or empty if it can't be determined. */
+inline std::filesystem::path executableDir() {
+  static int anchor;
+  std::string exe = llvm::sys::fs::getMainExecutable(nullptr, &anchor);
+  return exe.empty() ? std::filesystem::path() : std::filesystem::path(exe).parent_path();
+}
+
+/**
+ * @brief The warning for a run whose benchmarks may differ from SV-COMP's x86_64 Linux, or
+ * nullopt. No sysroot warns unless {@code sysroot=host} chose that on an x86_64 host.
+ */
+inline std::optional<std::string> sysrootWarning(bool hostIsX86_64, bool hostRequested,
+                                                 bool haveSysroot) {
+  if (haveSysroot || (hostRequested && hostIsX86_64)) return std::nullopt;
+  if (hostRequested)
+    return "Warning: sysroot=host on a non-x86_64 host, so benchmarks are parsed for this "
+           "host's target; char signedness, long double and system headers can differ from "
+           "SV-COMP's x86_64 Linux.";
+  return "Warning: no pinned sysroot found, so benchmarks use this host's system headers and "
+         "may differ from SV-COMP's x86_64 Linux. Fetch one with scripts/make-sysroot.sh (or "
+         "scripts/install.sh), or set sysroot=host to use the host's headers deliberately.";
+}
+
+/**
+ * @brief Sets {@code globalSysroot} from the config's {@code sysroot}, else
+ * {@code findPinnedSysroot} beside the executable. {@code host} selects the platform's own headers.
+ * Logs the header root in use and warns once per run per
+ * {@code sysrootWarning}. Exits if a named directory doesn't exist.
+ */
+inline void configureSysroot(const std::string &fromConfig) {
+  std::string chosen = fromConfig;
+  bool hostRequested = chosen == "host";
+  if (hostRequested) {
+    chosen.clear();
+  } else if (chosen.empty()) {
+    chosen = findPinnedSysroot(executableDir()).value_or("");
+  } else {
+    std::error_code ec;
+    if (!std::filesystem::is_directory(chosen, ec)) {
+      std::cerr << "Error: sysroot '" << chosen << "' is not a directory" << std::endl;
+      std::exit(1);
+    }
+    chosen = std::filesystem::absolute(chosen).lexically_normal().string();
+  }
+  if (!chosen.empty()) debugLog(1, "System headers: sysroot " + chosen);
+  else if (std::optional<std::string> sdk = getAppleSdkPath())
+    debugLog(1, "System headers: macOS SDK " + *sdk);
+  else
+    debugLog(1, "System headers: host defaults");
+  globalSysroot() = chosen;
+#if defined(__x86_64__) || defined(_M_X64)
+  constexpr bool hostIsX86_64 = true;
+#else
+  constexpr bool hostIsX86_64 = false;
+#endif
+  static bool warned = false; // each stage configures; a full run warns once
+  if (std::optional<std::string> w = sysrootWarning(hostIsX86_64, hostRequested, !chosen.empty());
+      w && !warned) {
+    std::cerr << *w << std::endl;
+    warned = true;
+  }
+}
+
+/** @brief Target a configured sysroot is parsed for: SV-COMP's platform, which fixes char
+ * signedness, long double and va_list as well as the multiarch header path. */
+inline const std::string kSysrootTarget = "x86_64-linux-gnu";
+
+/**
+ * @brief Driver flags selecting the system-header root: {@code --sysroot} plus
+ * {@code --target=kSysrootTarget} for a configured one ({@code -isysroot} does not relocate
+ * /usr/include on Linux), else the macOS SDK, else none.
+ */
+inline std::vector<std::string> sysrootArgs() {
+  if (!globalSysroot().empty())
+    return {"--sysroot=" + globalSysroot(), "--target=" + kSysrootTarget};
+  if (std::optional<std::string> sdk = getAppleSdkPath()) return {"-isysroot", *sdk};
+  return {};
 }
 
 /** @brief Returns the major version of the clang on PATH, or nullopt if there isn't one or its
@@ -76,10 +180,21 @@ inline std::optional<int> getPathClangMajorVersion() {
   }
 }
 
+/** @brief The resource directory of the LLVM this was built against, if it still exists here. */
+inline std::optional<std::string> buildResourceDir() {
+#ifdef ARGV_C_BUILD_RESOURCE_DIR
+  std::error_code ec;
+  if (std::filesystem::exists(
+          std::filesystem::path(ARGV_C_BUILD_RESOURCE_DIR) / "include" / "stddef.h", ec))
+    return std::string(ARGV_C_BUILD_RESOURCE_DIR);
+#endif
+  return std::nullopt;
+}
+
 /**
  * @brief Finds the clang resource directory (builtin headers), preferring
- * CLANG_RESOURCES or PATH's clang if it matches CLANG_VERSION_MAJOR, else
- * falling back to whichever is available with a warning.
+ * CLANG_RESOURCES if it matches CLANG_VERSION_MAJOR, then the build LLVM's own,
+ * then PATH's clang, falling back to a mismatched one with a warning.
  */
 inline std::optional<std::string> detectResourceDir() {
   const char *r = std::getenv("CLANG_RESOURCES");
@@ -92,12 +207,14 @@ inline std::optional<std::string> detectResourceDir() {
       if (std::stoi(basename) == CLANG_VERSION_MAJOR) return envResourceDir;
       debugLog(0, "CLANG_RESOURCES (" + *envResourceDir + ") looks like Clang " + basename +
                       ", but this was built against Clang " + std::to_string(CLANG_VERSION_MAJOR) +
-                      ". Preferring a matching clang on PATH if one is found.");
+                      ". Preferring a matching resource directory if one is found.");
     } catch (...) {
       // Non-numeric basename; can't validate it, so trust it as given.
       return envResourceDir;
     }
   }
+
+  if (std::optional<std::string> built = buildResourceDir()) return built;
 
   std::optional<int> pathVersion = getPathClangMajorVersion();
   if (pathVersion) {
@@ -159,11 +276,8 @@ buildClangArgs(const std::string &filePath, const std::string &resourceDir,
   };
   for (const std::string &dir : extraIncludeDirs)
     args.push_back("-I" + dir);
-  std::optional<std::string> sysroot = getSysroot();
-  if (sysroot) {
-    args.push_back("-isysroot");
-    args.push_back(*sysroot);
-  }
+  std::vector<std::string> sysroot = sysrootArgs();
+  args.insert(args.end(), sysroot.begin(), sysroot.end());
   return args;
 }
 
@@ -243,7 +357,7 @@ inline bool runToolOnFile(const std::string &filePath,
  *
  * @param filePath      Path to the C source file to process.
  * @param extraArgs     Extra driver-style args appended after the standard
- *                      "-xc -resource-dir=... [-isysroot ...]" flags (e.g.
+ *                      "-xc -resource-dir=..." and {@code sysrootArgs} flags (e.g.
  *                      {"-E", "-P", "-o", iPath}).
  * @param factory       Factory producing the FrontendAction to run.
  * @param diagnosticsOut If non-null, filled with the formatted diagnostic text.
@@ -262,10 +376,8 @@ inline bool runFrontendActionCheckingErrors(const std::string &filePath,
   // -fno-caret-diagnostics also stops clang printing "N errors generated." to stderr
   std::vector<std::string> flags = {"-xc", "-resource-dir=" + *resourceDir, "-fparse-all-comments",
                                     "-fno-caret-diagnostics"};
-  if (std::optional<std::string> sysroot = getSysroot()) {
-    flags.push_back("-isysroot");
-    flags.push_back(*sysroot);
-  }
+  std::vector<std::string> sysroot = sysrootArgs();
+  flags.insert(flags.end(), sysroot.begin(), sysroot.end());
   flags.insert(flags.end(), extraArgs.begin(), extraArgs.end());
 
   clang::tooling::FixedCompilationDatabase compilations(".", flags);

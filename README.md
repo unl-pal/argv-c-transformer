@@ -26,6 +26,9 @@ Otherwise the tool can be pointed to any local repositories as the user desires.
   - [Build](#build)
 - [Running](#running)
   - [Configuration](#configuration)
+- [Reproducibility](#reproducibility)
+  - [Pinned system headers (sysroot)](#pinned-system-headers-sysroot)
+  - [Pinned Clang](#pinned-clang)
 - [Testing](#testing)
 - [Downloader (optional)](#downloader-optional)
 - [Repository Layout](#repository-layout)
@@ -51,10 +54,18 @@ cd argv-c-transformer
 ./scripts/install.sh --prefix ~/.local   # or install elsewhere
 ```
 
+By default the script pins the environment to SV-COMP's (see
+[Reproducibility](#reproducibility)): it builds against Clang 20, installing it
+via apt or Homebrew if needed, and fetches the pinned system headers, which
+`argv-c` then uses automatically. Where Clang 20 isn't available (e.g. Arch),
+it builds with the newest Clang 20+ on `PATH` and warns. `--any-clang` accepts
+any Clang 20+ without looking for 20, and `--no-sysroot` skips the headers.
+
 ### Prerequisites
 
 The project requires clang/LLVM 20 or newer (`CMakeLists.txt` enforces this at
-configure time) - below are some examples for different platforms.
+configure time), and Clang 20 itself is recommended (see
+[Pinned Clang](#pinned-clang)) - below are some examples for different platforms.
 
 **macOS**
 
@@ -146,9 +157,90 @@ more info.
 
 - `[Complexity Requirements]` - per-function `min,max` thresholds: `ForLoops`, `WhileLoops`, `IfStmt`, `CallFunc`, `Param`, `Operations` (a bare value is a minimum with no upper bound; unset metrics default to `0,9999`)
 - `[Feature Requirements]` - per-function gates: `require` | `forbid` | `ignore` (default): `Concurrency`, `FloatingPoint`, `PointerOrArray`, `PointerDeref`, `MemAlloc`, `MemFree`
-- `[File Settings]` - `FileLoC` (whole-file line count, a `min,max` range like the complexity thresholds), `fileTimeoutSecs`, `fileMemoryMB` (per-file memory cap in MB, Linux only; 0 = auto, three quarters of RAM split across workers, at least 1024), `nproc` (files processed concurrently per stage; 0 = auto, three quarters of detected cores; higher values are capped at the core count), `keepCompilesOnly`, `debugLevel` (0–3)
+- `[File Settings]` - `FileLoC` (whole-file line count, a `min,max` range like the complexity thresholds), `fileTimeoutSecs`, `fileMemoryMB` (per-file memory cap in MB, Linux only; 0 = auto, three quarters of RAM split across workers, at least 1024), `nproc` (files processed concurrently per stage; 0 = auto, three quarters of detected cores; higher values are capped at the core count), `keepCompilesOnly`, `debugLevel` (0–3), `sysroot` (see [Reproducibility](#reproducibility))
 - `[Havoc Settings]` - bounds emitted as `__HAVOC_*` macros into each benchmark: `havocArgcMin`, `havocArgcMax`, `havocStrMax`, `havocBlockMax`, `havocArrayElems`, plus `clampIntegers` (default true: bound a pointer-taking function's integer params to `[0, K)`, K the fewest elements in any pointer param's storage: a declared `T[N]` gives N, anything else `havocArrayElems`), `havocPointerDepth` (default 1: how many levels of pointers inside havocked storage get storage of their own; a function needing more is not harnessed; 0 = generic model, inner pointers left nondet), `havocFieldwise` (default true: typed per-field nondets; false = bulk `__VERIFIER_nondet_memory`; ignored at `havocPointerDepth=0`, which always bulk-fills)
 - `[Stage Directories]` - `databaseDir`, `filterDir`, `transformDir`, `benchmarkDir`
+
+## Reproducibility
+
+`argv-c` assumes SV-COMP's environment (x86_64 Ubuntu 24.04, glibc 2.39):
+Clang 20 and a pinned sysroot, which `scripts/install.sh` sets up by default.
+Without them, two machines can turn the same input into different benchmarks:
+different `.i` text, different compile-check discards, even a different
+`language_version`.
+
+### Pinned system headers (sysroot)
+
+The `.i` files inline whichever system headers clang finds (e.g. glibc 2.17's
+`<stdio.h>` adds `extern struct _IO_FILE_plus` declarations that newer glibc
+does not). The pinned sysroot fixes them. `scripts/install.sh` fetches it by
+default; for a build-tree run, fetch it directly:
+
+```sh
+./scripts/install.sh                     # → <prefix>/share/argv-c/sysroot/ubuntu-24.04-amd64
+scripts/make-sysroot.sh                  # → <repo>/sysroot/ubuntu-24.04-amd64 (or pass a directory)
+```
+
+Both download four Ubuntu 24.04 `-dev` packages (glibc 2.39, Linux 6.8
+headers), check each against a pinned sha256, and keep only their headers
+(~13 MB). This needs `curl`, `ar`, `sha256sum` or `shasum`, and a `tar` that
+reads zstd. The result does not depend on the machine that built it, so it can
+be copied to others.
+
+`argv-c` finds either location on its own, relative to its binary. To use a
+sysroot elsewhere, set `sysroot=<dir>` under `[File Settings]`. Every clang
+invocation then gets
+`--sysroot` and `--target=x86_64-linux-gnu`:
+
+- The host's `/usr/include` is no longer searched, so sources that include
+  headers the sysroot lacks (e.g. `<zlib.h>`) fail the compile check and are
+  discarded.
+- Benchmarks are parsed for x86_64 Linux, the platform SV-COMP runs on, which
+  fixes `char` signedness, `long double` and `va_list` regardless of the host.
+
+Set `sysroot=host` to generate with the host's own
+headers instead: macOS uses the Xcode SDK, Linux uses `/usr/include`. On a
+non-x86_64 host that also means the host's target, so `char` signedness and
+`long double` differ from SV-COMP's and `argv-c` warns. It also warns when no
+sysroot is found at all. Run with `debugLevel=1` to see which header root each
+stage used.
+
+### Pinned Clang
+
+What `argv-c` accepts and how it parses is decided by the libclang it was
+**built** against, not by the `clang` on `PATH`. It also takes its builtin
+headers (`stddef.h` and friends) from that same LLVM installation, so no
+particular `clang` needs to be on `PATH` at runtime. Clang versions differ in ways that change output (Clang 21
+reports GNU case ranges as a C2y extension, for example), so build against
+Clang 20 to pin it. `./scripts/install.sh` does this by default on apt and
+Homebrew systems, installing Clang 20 unless one is already present. The
+manual equivalent:
+
+**Linux (Debian/Ubuntu)**
+
+```sh
+sudo apt install cmake ninja-build \
+  clang-20 libclang-20-dev libclang-cpp20-dev llvm-20-dev lld-20 \
+  zlib1g-dev libzstd-dev libedit-dev
+cmake -B build -S . -G Ninja \
+  -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 \
+  -DLLVM_DIR="$(llvm-config-20 --cmakedir)"
+ninja -C build
+```
+
+**macOS (Homebrew)**
+
+```sh
+brew install cmake ninja llvm@20 lld
+LLVM20="$(brew --prefix llvm@20)"
+cmake -B build -S . -G Ninja \
+  -DCMAKE_C_COMPILER="$LLVM20/bin/clang" -DCMAKE_CXX_COMPILER="$LLVM20/bin/clang++" \
+  -DLLVM_DIR="$LLVM20/lib/cmake/llvm" -DCMAKE_OSX_SYSROOT="$(xcrun --show-sdk-path)"
+ninja -C build
+```
+
+With `--any-clang`, `scripts/install.sh` reuses any Clang 20+ already on
+`PATH`, and through Homebrew installs the latest `llvm`.
 
 ## Testing
 

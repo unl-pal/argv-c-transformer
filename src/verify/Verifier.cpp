@@ -54,6 +54,7 @@ Verifier::Verifier(std::string configFile, std::string inputPath) : configuratio
                                    ? inputBaseName(configuration.transformDir) + "-benchmarks"
                                    : config.benchmarkDir;
   globalDebugLevel() = configuration.debugLevel;
+  configureSysroot(config.sysroot);
 }
 
 bool Verifier::verifyFile(std::filesystem::path path) {
@@ -91,7 +92,8 @@ bool Verifier::verifyFile(std::filesystem::path path) {
 
   // One check covers every benchmark: each is the combined file minus whole
   // blocks.
-  if (!checkCompilable(combinedPath)) {
+  std::optional<std::string> standard = checkCompilable(combinedPath);
+  if (!standard) {
     if (configuration.keepCompilesOnly) {
       debugLog(1, "[verify] discarded (fails compile check): " + combinedPath.string());
       cleanupPartialOutput(path);
@@ -109,8 +111,8 @@ bool Verifier::verifyFile(std::filesystem::path path) {
   for (const HarnessEntry &entry : split.entries) {
     std::filesystem::path outPath = splitPath(combinedPath, entry.target);
     if (!writeText(outPath, header + split.head + entry.block + split.tail)) continue;
-    writeBenchmarkTask(outPath, targetCounts(*counts, entry.target));
-    if (!preprocess(outPath)) {
+    writeBenchmarkTask(outPath, targetCounts(*counts, entry.target), *standard);
+    if (!preprocess(outPath, *standard)) {
       debugLog(0, "Preprocessing failed, discarding: " + outPath.string());
       removeBenchmark(outPath);
       continue;
@@ -236,15 +238,40 @@ std::string summarizeCompileFailure(const std::string &diagnostics) {
 
 } // namespace
 
-bool Verifier::checkCompilable(std::filesystem::path path) {
+std::optional<std::string> Verifier::checkCompilable(std::filesystem::path path) {
   std::unique_ptr<clang::tooling::FrontendActionFactory> factory =
       clang::tooling::newFrontendActionFactory<clang::SyntaxOnlyAction>();
+  // Every mode accepts newer-standard (and, in c modes, GNU) features silently as extensions.
+  auto compiles = [&](const std::string &standard, std::string &diagnostics) {
+    std::vector<std::string> args = {"-std=" + standard, "-Werror=c11-extensions",
+                                     "-Werror=c23-extensions"};
+    if (standard[0] == 'c') { // Clang 21+ files case ranges under C2y, not GNU
+      args.push_back("-Werror=gnu");
+      args.push_back("-Werror=c2y-extensions");
+    }
+    diagnostics.clear();
+    return runFrontendActionCheckingErrors(path.string(), args, *factory, &diagnostics);
+  };
+
   std::string diagnostics;
-  bool ok = runFrontendActionCheckingErrors(path.string(), {}, *factory, &diagnostics);
-  if (!ok)
+  if (!compiles("gnu11", diagnostics)) { // gnu11 accepts whatever c99/gnu99 does, so this gates
+    // A miss here only discards, so matching message text is safe
+    if (diagnostics.find("C23 extension") != std::string::npos && compiles("gnu23", diagnostics))
+      return "gnu23";
     debugLog(3, "[verify] compile check failed: " + path.string() + ": " +
                     summarizeCompileFailure(diagnostics));
-  return ok;
+    return std::nullopt;
+  }
+  if (compiles("c99", diagnostics)) return "c99";
+  std::string c99Failure = summarizeCompileFailure(diagnostics);
+  std::string chosen = "gnu11";
+  for (const char *standard : {"gnu99", "c11"}) // incomparable in practice, so order is only cost
+    if (compiles(standard, diagnostics)) {
+      chosen = standard;
+      break;
+    }
+  debugLog(2, "[verify] " + path.string() + " needs " + chosen + " (c99: " + c99Failure + ")");
+  return chosen;
 }
 
 std::vector<BenchmarkProperty> Verifier::selectProperties(
@@ -282,7 +309,8 @@ std::vector<BenchmarkProperty> Verifier::selectProperties(
 
 void Verifier::writeBenchmarkTask(
     std::filesystem::path cPath,
-    const std::unordered_map<std::string, CountingVisitor::attributes> &counts) {
+    const std::unordered_map<std::string, CountingVisitor::attributes> &counts,
+    const std::string &languageStandard) {
   std::filesystem::path ymlPath = cPath;
   ymlPath.replace_extension(".yml");
 
@@ -311,6 +339,7 @@ void Verifier::writeBenchmarkTask(
   out << "\n"
       << "options:\n"
       << "  language: C\n"
+      << "  language_version: " << languageStandard << "\n"
       << "  data_model: LP64\n";
   if (properties.empty()) debugLog(1, "[verify] WARN: no properties found for " + cPath.string());
 }
@@ -406,14 +435,18 @@ void dedupeExactTypedefLines(const std::filesystem::path &iPath) {
 
 } // namespace
 
-bool Verifier::preprocess(std::filesystem::path cPath) {
+bool Verifier::preprocess(std::filesystem::path cPath, const std::string &languageStandard) {
   std::filesystem::path iPath = cPath;
   iPath.replace_extension(".i");
 
   std::unique_ptr<clang::tooling::FrontendActionFactory> factory =
       clang::tooling::newFrontendActionFactory<clang::PrintPreprocessedAction>();
+  std::string outDir = std::filesystem::absolute(cPath).lexically_normal().parent_path().string();
   bool ok = runFrontendActionCheckingErrors(
-      cPath.string(), {"-E", "-P", "-std=gnu11", "-o", iPath.string()}, *factory);
+      cPath.string(),
+      {"-E", "-P", "-std=" + languageStandard, "-fmacro-prefix-map=" + outDir + "/=", "-o",
+       iPath.string()},
+      *factory); // the prefix map keeps assert()'s __FILE__ free of this machine's output path
   if (!ok) return false;
   stripNoiseTypedefs(iPath);
   dedupeExactTypedefLines(iPath);
