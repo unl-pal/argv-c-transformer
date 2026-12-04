@@ -191,23 +191,6 @@ void eatTrailingSemicolon(clang::ASTContext *C, clang::Rewriter &rewriter, const
     rewriter.RemoveText(next->getLocation(), next->getLength());
 }
 
-// used to identify the thing being freed
-std::optional<StoreTarget> lvalueTarget(const clang::Expr *E) {
-  if (!E) return std::nullopt;
-  E = E->IgnoreParenCasts();
-  std::vector<const clang::FieldDecl *> fields;
-  while (const auto *member = clang::dyn_cast<clang::MemberExpr>(E)) {
-    const auto *field = clang::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
-    if (!field) return std::nullopt;
-    fields.insert(fields.begin(), field);
-    E = member->getBase()->IgnoreParenCasts();
-  }
-  const auto *ref = clang::dyn_cast<clang::DeclRefExpr>(E);
-  const auto *var = ref ? clang::dyn_cast<clang::VarDecl>(ref->getDecl()) : nullptr;
-  if (!var) return std::nullopt;
-  return StoreTarget{var->getCanonicalDecl(), std::move(fields)};
-}
-
 // Where call E's value is stored: the variable it initializes or the lvalue it is assigned to
 std::optional<StoreTarget> storeTarget(const clang::CallExpr *E, clang::ASTContext &C) {
   clang::DynTypedNode node = clang::DynTypedNode::create(*E);
@@ -395,49 +378,29 @@ HavocCallsVisitor::freedLvalues(const clang::FunctionDecl *func) const {
   std::vector<StoreTarget> &freed = it->second;
   if (!inserted) return freed;
 
-  std::vector<std::pair<StoreTarget, StoreTarget>> copies; // lhs = rhs, both lvalues
-  auto addCopy = [&](StoreTarget lhs, const clang::Expr *rhs) {
-    if (std::optional<StoreTarget> source = lvalueTarget(rhs))
-      copies.emplace_back(std::move(lhs), std::move(*source));
+  auto havocked = [&](const clang::Stmt *S) { // replaced outright, arguments included
+    const auto *call = clang::dyn_cast<clang::CallExpr>(S);
+    if (!call) return false;
+    std::optional<HavocAction> action = classifyCall(call, *_C, _Havoc);
+    return action && action->mode != HavocAction::Mode::Reject;
   };
+  std::vector<StoreTarget> args;
   std::vector<const clang::Stmt *> work{func->getBody()};
   while (!work.empty()) {
     const clang::Stmt *S = work.back();
     work.pop_back();
-    if (!S) continue;
+    if (!S || havocked(S)) continue;
     if (const auto *call = clang::dyn_cast<clang::CallExpr>(S)) {
-      std::optional<HavocAction> action = classifyCall(call, *_C, _Havoc);
-      if (action && action->mode != HavocAction::Mode::Reject)
-        continue; // replaced outright, arguments included
       const clang::FunctionDecl *callee = call->getDirectCallee();
-      if (!action && callee && callee->getIdentifier() && call->getNumArgs() > 0 &&
+      if (callee && callee->getIdentifier() && call->getNumArgs() > 0 &&
           (callee->getName() == "free" || callee->getName() == "realloc"))
         if (std::optional<StoreTarget> arg = lvalueTarget(call->getArg(0)))
-          freed.push_back(std::move(*arg));
-    } else if (const auto *assign = clang::dyn_cast<clang::BinaryOperator>(S)) {
-      if (assign->getOpcode() == clang::BO_Assign)
-        if (std::optional<StoreTarget> lhs = lvalueTarget(assign->getLHS()))
-          addCopy(std::move(*lhs), assign->getRHS());
-    } else if (const auto *declStmt = clang::dyn_cast<clang::DeclStmt>(S)) {
-      for (const clang::Decl *D : declStmt->decls())
-        if (const auto *var = clang::dyn_cast<clang::VarDecl>(D))
-          if (var->getInit()) addCopy(StoreTarget{var->getCanonicalDecl(), {}}, var->getInit());
+          args.push_back(std::move(*arg));
     }
     for (const clang::Stmt *child : S->children())
       work.push_back(child);
   }
-
-  auto isFreed = [&](const StoreTarget &t) {
-    return std::find(freed.begin(), freed.end(), t) != freed.end();
-  };
-  for (bool grew = true; grew;) {
-    grew = false;
-    for (const auto &[lhs, rhs] : copies)
-      if (isFreed(lhs) && !isFreed(rhs)) {
-        freed.push_back(rhs);
-        grew = true;
-      }
-  }
+  freed = copySources(collectStores(func->getBody(), havocked), std::move(args));
   return freed;
 }
 

@@ -52,7 +52,9 @@ public:
    * indices, and integer parameters that bound an index directly, as a @c for
    * loop's limit, or as the length argument of a library call. Index bounds may
    * involve loop variables, locals bounded by every value assigned to them,
-   * and @c % by a positive constant.
+   * and @c % by a positive constant. A local that only ever holds a copy of a
+   * pointer parameter counts as that parameter, and an unresolved call
+   * (a @c RecoveryExpr) as a library call.
    *
    * Inconclusive when a pointer escapes (assigned, stepped, returned, cast,
    * passed through an indirect call), an index has no recognisable bound, or a

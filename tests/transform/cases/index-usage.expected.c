@@ -110,6 +110,19 @@ int partial(int *a, int n, int k) {
 // An integer in an index the analysis can't bound is clamped to the smallest storage.
 int scaled(int *a, int n, int k) { return a[n * 2] + k; }
 
+// A local that only ever copies the pointer is followed as the pointer.
+int alias_sum(int *a, int n) {
+  int *p;
+  p = a;
+  int *q = p;
+  int s = 0;
+  for (int i = 0; i < n; i++) s += q[i];
+  return s;
+}
+
+// A pointer passed to a call Clang couldn't resolve is treated as a library call.
+int unresolved(char *s, int n) { return measure(s, n, UNDEFINED_FLAG); }
+
 int main(void) {
   {
     int __h0[64];
@@ -231,6 +244,20 @@ int main(void) {
     int __h27 = __VERIFIER_nondet_int();
     if (__h27 < 0 || __h27 >= __HAVOC_ARRAY_ELEMS) abort();
     scaled(__h26, __h27, __VERIFIER_nondet_int());
+  }
+  {
+    int __h28[__HAVOC_ARRAY_ELEMS];
+    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
+      __h28[__i0] = __VERIFIER_nondet_int();
+    int __h29 = __VERIFIER_nondet_int();
+    if (__h29 < 0 || __h29 >= (__HAVOC_ARRAY_ELEMS + 1)) abort();
+    alias_sum(__h28, __h29);
+  }
+  {
+    char __h30[__HAVOC_STR_MAX];
+    int __h31 = __VERIFIER_nondet_int();
+    if (__h31 < 0 || __h31 >= (__HAVOC_STR_MAX + 1)) abort();
+    unresolved(__havoc_cstring_fill(__h30, __HAVOC_STR_MAX), __h31);
   }
   if (0) reach_error();
   return 0;

@@ -88,6 +88,7 @@ set(SOURCE_TRANSFORM
   src/transform/HavocCallsVisitor.cpp
   src/transform/HavocCallsConsumer.cpp
   src/transform/IndexUsage.cpp
+  src/transform/ValueFlow.cpp
   src/transform/TransformAction.cpp
   src/transform/Transformer.cpp
   src/transform/UnknownTypeDiagConsumer.cpp

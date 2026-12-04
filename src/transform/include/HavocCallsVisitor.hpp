@@ -5,6 +5,7 @@
 #pragma once
 
 #include "HavocPolicy.hpp"
+#include "ValueFlow.hpp"
 
 #include <clang/AST/ASTContext.h>
 #include <clang/AST/Decl.h>
@@ -17,13 +18,6 @@
 #include <set>
 #include <string>
 #include <vector>
-
-/** An lvalue naming a variable or a member chain within one (`v`, `s.a.b`, `s->buf`). */
-struct StoreTarget {
-  const clang::VarDecl *base;
-  std::vector<const clang::FieldDecl *> fields; // member path from base to the lvalue
-  bool operator==(const StoreTarget &) const = default;
-};
 
 /**
  * @brief Havocs every in-file function call so bodies become intraprocedural.

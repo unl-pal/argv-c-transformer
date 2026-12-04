@@ -102,3 +102,16 @@ int partial(int *a, int n, int k) {
 
 // An integer in an index the analysis can't bound is clamped to the smallest storage.
 int scaled(int *a, int n, int k) { return a[n * 2] + k; }
+
+// A local that only ever copies the pointer is followed as the pointer.
+int alias_sum(int *a, int n) {
+  int *p;
+  p = a;
+  int *q = p;
+  int s = 0;
+  for (int i = 0; i < n; i++) s += q[i];
+  return s;
+}
+
+// A pointer passed to a call Clang couldn't resolve is treated as a library call.
+int unresolved(char *s, int n) { return measure(s, n, UNDEFINED_FLAG); }

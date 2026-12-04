@@ -79,7 +79,12 @@ parameter `p` it records the largest constant index (`p[7]`, `*p`, `p->f`, or a 
 with an offset: directly (`p[n + 1]`), as a `for` limit (`i < n`, `i <= n`, or the start
 of a down-counting loop), or as an integer argument of a library call taking `p`
 (`memcpy(p, q, n)`). Calls to in-file functions are havocked away, so passing `p` to one
-is not a use.
+is not a use. A call Clang could not resolve (a `RecoveryExpr`, typically an undeclared
+function or macro left by a missing header) is external, so it counts as a library call.
+
+A local that only ever holds a copy of `p` (`T *q = p;`, `q = p;`, every store to `q`
+copying `p` or another such local, with `p`'s exact type) is analysed as `p` itself. The
+store collection is shared with heap awareness's `freedLvalues` (`ValueFlow.hpp`).
 
 Index bounds are worked out as a largest value (a constant, or one integer parameter plus
 a constant) with a constant smallest value alongside, so `j < SIZE - i - 1` subtracts
@@ -137,8 +142,10 @@ Possible improvements, in rough order of payoff:
   the element-size ratio, and storage is sized in the pointer's own element type, so it
   is left inconclusive for now.
 - **Indirect reach.** `reaching` only sees an integer written directly in the access
-  (or loop condition); `int len = n; p[len * 2]` is not reaching.
-- **Pointer copies** (`T *q = p;`, `T *end = p + n;`, `return p;`) give up.
+  (or loop condition); `int len = n; p[len * 2]` is not reaching. Following integer
+  copies would use the same `ValueFlow` stores.
+- **Pointer copies through arithmetic** (`T *end = p + n;`, `return p;`) still give up,
+  where an alias would need an offset.
 
 Guards are not analysed: in `n < 2 ? a[n] : 0` the clamp still bounds `n` by `a`'s
 size. That over-constrains, which only ever removes behaviour; it never adds an

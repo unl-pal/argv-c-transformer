@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "IndexUsage.hpp"
+#include "ValueFlow.hpp"
 
 #include <clang/AST/Expr.h>
 #include <clang/AST/ParentMap.h>
@@ -42,10 +43,18 @@ public:
   Analyzer(const clang::FunctionDecl *func, clang::ASTContext &C,
            const std::map<const clang::VarDecl *, int64_t> &fixed)
       : _C(C), _Fixed(fixed), _Body(func->getBody()), _PM(func->getBody()) {
+    std::vector<const clang::VarDecl *> pointers;
     for (unsigned i = 0; i < func->getNumParams(); ++i) {
       _Params.push_back(func->getParamDecl(i));
       _Position[_Params.back()] = i;
-      if (_Params.back()->getType()->isAnyPointerType()) _Pointers[_Params.back()] = i;
+      if (_Params.back()->getType()->isAnyPointerType()) {
+        _Pointers[_Params.back()] = i;
+        pointers.push_back(_Params.back());
+      }
+    }
+    for (auto [alias, root] : exclusiveCopies(collectStores(_Body), pointers)) {
+      _Aliases.insert(alias);
+      _Pointers[alias] = _Pointers.at(root);
     }
   }
 
@@ -55,7 +64,7 @@ public:
     const clang::Stmt *use = E;
     const clang::Stmt *parent = climb(use);
     if (auto ptr = _Pointers.find(var->getCanonicalDecl()); ptr != _Pointers.end()) {
-      classifyPointerUse(ptr->second, use, parent);
+      if (!isAliasCopy(use, parent)) classifyPointerUse(ptr->second, use, parent);
       return true;
     }
     const auto *parm = llvm::dyn_cast<clang::ParmVarDecl>(var);
@@ -143,14 +152,10 @@ private:
       if (!callee || call->getCallee() == use) return inconclusive();
       if (callee->getIdentifier() && callee->getName().starts_with("__VERIFIER_")) return;
       if (!isLibraryCallee(callee)) return; // an in-file call, havocked away
-      usage.passedToLibrary.insert(pointer);
-      for (const clang::Expr *arg : call->arguments()) { // a length reaches index length - 1
-        std::optional<Term> length = upper(arg, call);
-        if (length && length->param)
-          usage.links[_Position.at(length->param)].insert({pointer, length->offset - 1});
-      }
-      return;
+      return passedToExternal(pointer, call->arguments(), call);
     }
+    if (const auto *recovery = llvm::dyn_cast<clang::RecoveryExpr>(parent))
+      return passedToExternal(pointer, recovery->subExpressions(), recovery); // unresolved call
     inconclusive();
   }
 
@@ -162,6 +167,31 @@ private:
     else if (max->offset < 0)
       return inconclusive();
     if (max->offset >= 0) need(pointer, static_cast<uint64_t>(max->offset) + 1);
+  }
+
+  /// Records @p pointer passed to an external call with @p args; a length reaches index length - 1.
+  template <typename Args>
+  void passedToExternal(unsigned pointer, const Args &args, const clang::Stmt *site) {
+    usage.passedToLibrary.insert(pointer);
+    for (const clang::Expr *arg : args) {
+      std::optional<Term> length = upper(arg, site);
+      if (length && length->param)
+        usage.links[_Position.at(length->param)].insert({pointer, length->offset - 1});
+    }
+  }
+
+  /// True if @p use is the copy a store into an alias makes, or the alias written by one.
+  bool isAliasCopy(const clang::Stmt *use, const clang::Stmt *parent) const {
+    if (const auto *decl = llvm::dyn_cast_or_null<clang::DeclStmt>(parent))
+      return std::any_of(decl->decl_begin(), decl->decl_end(), [&](const clang::Decl *D) {
+        const auto *var = llvm::dyn_cast<clang::VarDecl>(D);
+        return var && var->getInit() == use && _Aliases.count(var->getCanonicalDecl());
+      });
+    const auto *assign = llvm::dyn_cast_or_null<clang::BinaryOperator>(parent);
+    if (!assign || assign->getOpcode() != clang::BO_Assign) return false;
+    std::optional<StoreTarget> lhs = lvalueTarget(assign->getLHS());
+    return lhs && lhs->fields.empty() && _Aliases.count(lhs->base) &&
+           (assign->getRHS() == use || assign->getLHS() == use);
   }
 
   bool isLibraryCallee(const clang::FunctionDecl *callee) const {
@@ -447,7 +477,7 @@ private:
         const clang::FunctionDecl *callee = call->getDirectCallee();
         if (callee && !isLibraryCallee(callee)) return false; // an in-file call, havocked away
       }
-      if (llvm::isa<clang::CallExpr>(up))
+      if (llvm::isa<clang::CallExpr, clang::RecoveryExpr>(up))
         return std::any_of(up->child_begin(), up->child_end(), [&](const clang::Stmt *arg) {
           return arg != child && mentionsPointer(arg);
         });
@@ -462,7 +492,7 @@ private:
     return false;
   }
 
-  /// True if @p E names a pointer param anywhere inside it.
+  /// True if @p E names a pointer param or an alias of one anywhere inside it.
   bool mentionsPointer(const clang::Stmt *E) const {
     if (!E) return false;
     if (const auto *ref = llvm::dyn_cast<clang::DeclRefExpr>(E))
@@ -547,8 +577,9 @@ private:
   mutable unsigned _Depth = 0;
   std::vector<const clang::ParmVarDecl *> _Params;
   std::map<const clang::ParmVarDecl *, unsigned> _Position;
-  std::map<const clang::VarDecl *, unsigned> _Pointers; ///< Pointer params.
-  std::set<const clang::ParmVarDecl *> _Raised;         ///< Integer params increased or reassigned.
+  std::map<const clang::VarDecl *, unsigned> _Pointers; ///< Pointer params and their aliases.
+  std::set<const clang::VarDecl *> _Aliases;
+  std::set<const clang::ParmVarDecl *> _Raised; ///< Integer params increased or reassigned.
 };
 
 /// Collects file-scope integers with a constant initializer that nothing in the TU writes.
