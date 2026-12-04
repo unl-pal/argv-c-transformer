@@ -24,27 +24,19 @@ TEST(ToArgv, NullTerminatedViewOverArgs) {
   EXPECT_EQ(argv[3], nullptr);
 }
 
-// configureSysroot mutates process-global state and reads $ARGV_SYSROOT, so
-// each test starts from a cleared sysroot and env and restores both after.
+// configureSysroot mutates process-global state, so each test starts and ends with it cleared.
 class SysrootTest : public ::testing::Test {
 protected:
   fs::path dir;
-  std::optional<std::string> savedEnv;
 
   void SetUp() override {
     dir = fs::temp_directory_path() / ("sysroot_test_" + std::to_string(getpid()));
     fs::create_directories(dir / "usr" / "include");
-    if (const char *env = std::getenv("ARGV_SYSROOT")) savedEnv = env;
-    unsetenv("ARGV_SYSROOT");
     globalSysroot().clear();
   }
 
   void TearDown() override {
     globalSysroot().clear();
-    if (savedEnv)
-      setenv("ARGV_SYSROOT", savedEnv->c_str(), 1);
-    else
-      unsetenv("ARGV_SYSROOT");
     fs::remove_all(dir);
   }
 };
@@ -86,20 +78,6 @@ TEST_F(SysrootTest, BuildClangArgsCarriesSysroot) {
   EXPECT_NE(std::find(args.begin(), args.end(), "--sysroot=" + dir.string()), args.end());
 }
 
-TEST_F(SysrootTest, EnvVarIsFallbackForConfig) {
-  setenv("ARGV_SYSROOT", dir.string().c_str(), 1);
-  configureSysroot("");
-  EXPECT_EQ(globalSysroot(), dir.string());
-}
-
-TEST_F(SysrootTest, ConfigWinsOverEnvVar) {
-  fs::path other = dir / "other";
-  fs::create_directories(other);
-  setenv("ARGV_SYSROOT", dir.string().c_str(), 1);
-  configureSysroot(other.string());
-  EXPECT_EQ(globalSysroot(), other.string());
-}
-
 TEST_F(SysrootTest, RelativeSysrootIsMadeAbsolute) {
   fs::path saved = fs::current_path();
   fs::current_path(dir);
@@ -110,8 +88,7 @@ TEST_F(SysrootTest, RelativeSysrootIsMadeAbsolute) {
 
 TEST_F(SysrootTest, HostKeywordClearsSysroot) {
   configureSysroot(dir.string());
-  setenv("ARGV_SYSROOT", "host", 1);
-  configureSysroot("");
+  configureSysroot("host");
   EXPECT_TRUE(globalSysroot().empty());
 #ifndef __APPLE__
   EXPECT_TRUE(sysrootArgs().empty()); // host headers, exactly as with no sysroot support

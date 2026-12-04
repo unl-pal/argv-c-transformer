@@ -113,15 +113,13 @@ inline std::optional<std::string> sysrootWarning(bool hostIsX86_64, bool hostReq
 }
 
 /**
- * @brief Sets {@code globalSysroot} from the config's {@code sysroot}, else {@code $ARGV_SYSROOT},
- * else {@code findPinnedSysroot} beside the executable. {@code host} in either selects the
- * platform's own headers. Logs the header root in use and warns once per run per
+ * @brief Sets {@code globalSysroot} from the config's {@code sysroot}, else
+ * {@code findPinnedSysroot} beside the executable. {@code host} selects the platform's own headers.
+ * Logs the header root in use and warns once per run per
  * {@code sysrootWarning}. Exits if a named directory doesn't exist.
  */
 inline void configureSysroot(const std::string &fromConfig) {
   std::string chosen = fromConfig;
-  if (chosen.empty())
-    if (const char *env = std::getenv("ARGV_SYSROOT")) chosen = env;
   bool hostRequested = chosen == "host";
   if (hostRequested) {
     chosen.clear();
