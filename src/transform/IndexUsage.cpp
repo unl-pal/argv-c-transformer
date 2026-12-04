@@ -39,8 +39,9 @@ bool refersTo(const clang::Expr *E, const clang::ValueDecl *decl) {
 
 class Analyzer : public clang::RecursiveASTVisitor<Analyzer> {
 public:
-  Analyzer(const clang::FunctionDecl *func, clang::ASTContext &C)
-      : _C(C), _Body(func->getBody()), _PM(func->getBody()) {
+  Analyzer(const clang::FunctionDecl *func, clang::ASTContext &C,
+           const std::map<const clang::VarDecl *, int64_t> &fixed)
+      : _C(C), _Fixed(fixed), _Body(func->getBody()), _PM(func->getBody()) {
     for (unsigned i = 0; i < func->getNumParams(); ++i) {
       _Params.push_back(func->getParamDecl(i));
       _Position[_Params.back()] = i;
@@ -181,58 +182,116 @@ private:
                                                          : std::nullopt;
       const auto *var = llvm::dyn_cast<clang::VarDecl>(ref->getDecl());
       if (!var || !var->isLocalVarDecl()) return std::nullopt;
-      return inductionBound(var, site);
+      if (std::optional<Term> max = inductionBound<true>(var, site)) return max;
+      return assignedUpper(var);
     }
     const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(E);
     if (!binary) return std::nullopt;
-    if (binary->getOpcode() == clang::BO_Add)
+    switch (binary->getOpcode()) {
+    case clang::BO_Add:
       return plus(upper(binary->getLHS(), site), upper(binary->getRHS(), site));
-    if (binary->getOpcode() == clang::BO_Sub)
-      if (std::optional<int64_t> by = constant(binary->getRHS()))
-        return plus(upper(binary->getLHS(), site), Term{nullptr, -*by});
-    return std::nullopt;
+    case clang::BO_Sub: {
+      std::optional<int64_t> least = lower(binary->getRHS(), site);
+      if (!least) return std::nullopt;
+      return plus(upper(binary->getLHS(), site), Term{nullptr, -*least});
+    }
+    case clang::BO_Rem: { // |x % y| < y for a positive y
+      std::optional<Term> divisor = upper(binary->getRHS(), site);
+      std::optional<int64_t> least = lower(binary->getRHS(), site);
+      if (!divisor || divisor->param || !least || *least <= 0) return std::nullopt;
+      return Term{nullptr, divisor->offset - 1};
+    }
+    default:
+      return std::nullopt;
+    }
   }
 
-  /// The largest value loop variable @p var takes at @p site, from the innermost enclosing @c for
-  /// loop that counts it.
+  /// The smallest value @p E takes at @p site, when it is a constant.
+  std::optional<int64_t> lower(const clang::Expr *E, const clang::Stmt *site) const {
+    E = stripped(E);
+    if (!E || _Depth > kMaxDepth) return std::nullopt;
+    DepthGuard guard(_Depth);
+    if (std::optional<int64_t> value = constant(E)) return value;
+    std::optional<int64_t> least;
+    if (const auto *ref = llvm::dyn_cast<clang::DeclRefExpr>(E)) {
+      const auto *var = llvm::dyn_cast<clang::VarDecl>(ref->getDecl());
+      if (var && var->isLocalVarDecl()) {
+        std::optional<Term> min = inductionBound<false>(var, site);
+        if (min && !min->param) least = min->offset;
+        else
+          least = assignedLower(var);
+      }
+    } else if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(E)) {
+      if (binary->getOpcode() == clang::BO_Add) {
+        std::optional<int64_t> l = lower(binary->getLHS(), site), r = lower(binary->getRHS(), site);
+        if (l && r) least = *l + *r;
+      } else if (binary->getOpcode() == clang::BO_Sub) {
+        std::optional<int64_t> l = lower(binary->getLHS(), site);
+        std::optional<Term> r = upper(binary->getRHS(), site);
+        if (l && r && !r->param) least = *l - r->offset;
+      }
+    }
+    if (!least && E->getType()->isUnsignedIntegerType()) least = 0;
+    return least;
+  }
+
+  /// The largest (@p Upper) or smallest value loop variable @p var takes at @p site, from the
+  /// innermost enclosing @c for loop that counts it.
+  template <bool Upper>
   std::optional<Term> inductionBound(const clang::VarDecl *var, const clang::Stmt *site) const {
     for (const clang::Stmt *child = site, *parent = _PM.getParent(site); parent;
          child = parent, parent = _PM.getParent(parent)) {
       const auto *loop = llvm::dyn_cast<clang::ForStmt>(parent);
       if (!loop || child == loop->getInit()) continue;
-      if (std::optional<Term> bound = loopBound(loop, var)) return bound;
+      if (std::optional<Term> bound = loopBound<Upper>(loop, var)) return bound;
     }
     return std::nullopt;
   }
 
-  /// The largest value @p var takes inside @p loop, if @p loop starts it and only ever raises it:
-  /// the limit in its condition.
+  /// The largest (@p Upper) or smallest value @p var takes inside @p loop, if @p loop counts it
+  /// monotonically: the start on the side it moves away from, the condition on the other.
+  template <bool Upper>
   std::optional<Term> loopBound(const clang::ForStmt *loop, const clang::VarDecl *var) const {
-    bool starts = false;
-    if (const auto *decl = llvm::dyn_cast_or_null<clang::DeclStmt>(loop->getInit()))
-      starts = decl->isSingleDecl() && decl->getSingleDecl() == var;
-    else if (const auto *assign = llvm::dyn_cast_or_null<clang::BinaryOperator>(loop->getInit()))
-      starts = assign->getOpcode() == clang::BO_Assign && refersTo(assign->getLHS(), var);
-    if (!starts || !raises(loop->getInc(), var) || writesOutsideStep(loop, var))
-      return std::nullopt;
+    const clang::Expr *start = nullptr;
+    if (const auto *decl = llvm::dyn_cast_or_null<clang::DeclStmt>(loop->getInit())) {
+      if (decl->isSingleDecl() && decl->getSingleDecl() == var) start = var->getInit();
+    } else if (const auto *assign =
+                   llvm::dyn_cast_or_null<clang::BinaryOperator>(loop->getInit())) {
+      if (assign->getOpcode() == clang::BO_Assign && refersTo(assign->getLHS(), var))
+        start = assign->getRHS();
+    }
+    if (!start) return std::nullopt;
+
+    std::optional<bool> up = step(loop->getInc(), var);
+    if (!up || writesOutsideStep(loop, var)) return std::nullopt;
+    if (*up != Upper) {
+      if (Upper) return upper(start, loop);
+      std::optional<int64_t> least = lower(start, loop);
+      return least ? std::optional<Term>(Term{nullptr, *least}) : std::nullopt;
+    }
 
     std::optional<Term> limit;
     forEachConjunct(loop->getCond(), [&](const clang::Expr *conjunct) {
-      if (!limit) limit = conditionBound(conjunct, var);
+      if (!limit) limit = conditionBound<Upper>(conjunct, var);
     });
     return limit;
   }
 
-  /// True if @p inc raises @p var by a positive constant.
-  bool raises(const clang::Expr *inc, const clang::VarDecl *var) const {
+  /// True for a step that raises @p var, false for one that lowers it, nullopt for anything else.
+  std::optional<bool> step(const clang::Expr *inc, const clang::VarDecl *var) const {
     inc = stripped(inc);
-    if (const auto *unary = llvm::dyn_cast_or_null<clang::UnaryOperator>(inc))
-      return unary->isIncrementOp() && refersTo(unary->getSubExpr(), var);
+    if (const auto *unary = llvm::dyn_cast_or_null<clang::UnaryOperator>(inc)) {
+      if (!unary->isIncrementDecrementOp() || !refersTo(unary->getSubExpr(), var))
+        return std::nullopt;
+      return unary->isIncrementOp();
+    }
     const auto *binary = llvm::dyn_cast_or_null<clang::CompoundAssignOperator>(inc);
-    if (!binary || binary->getOpcode() != clang::BO_AddAssign || !refersTo(binary->getLHS(), var))
-      return false;
+    if (!binary || !refersTo(binary->getLHS(), var)) return std::nullopt;
     std::optional<int64_t> by = constant(binary->getRHS());
-    return by && *by > 0;
+    if (!by || *by <= 0) return std::nullopt;
+    if (binary->getOpcode() == clang::BO_AddAssign) return true;
+    if (binary->getOpcode() == clang::BO_SubAssign) return false;
+    return std::nullopt;
   }
 
   /// True if @p var is written or has its address taken anywhere in @p loop but its step.
@@ -256,8 +315,10 @@ private:
     return finder.found;
   }
 
-  /// The largest value @p var takes while @p cond holds: @c var compared against a bound with
-  /// @c <, @c <= or @c !=, either side.
+  /// The largest (@p Upper) or smallest value @p var takes while @p cond holds: @c var compared
+  /// against a bound with @c <, @c <=, @c != (or @c >, @c >=, @c != for the smallest), either
+  /// side.
+  template <bool Upper>
   std::optional<Term> conditionBound(const clang::Expr *cond, const clang::VarDecl *var) const {
     const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(cond);
     if (!binary) return std::nullopt;
@@ -270,12 +331,19 @@ private:
       op = clang::BinaryOperator::reverseComparisonOp(op);
     }
     if (!limit) return std::nullopt;
-    std::optional<Term> bound = upper(limit, cond);
+    if (Upper) {
+      std::optional<Term> bound = upper(limit, cond);
+      if (!bound) return std::nullopt;
+      if (op == clang::BO_LT || op == clang::BO_NE) bound->offset -= 1;
+      else if (op != clang::BO_LE)
+        return std::nullopt;
+      return bound;
+    }
+    std::optional<int64_t> bound = lower(limit, cond);
     if (!bound) return std::nullopt;
-    if (op == clang::BO_LT || op == clang::BO_NE) bound->offset -= 1;
-    else if (op != clang::BO_LE)
-      return std::nullopt;
-    return bound;
+    if (op == clang::BO_GT || op == clang::BO_NE) return Term{nullptr, *bound + 1};
+    if (op == clang::BO_GE) return Term{nullptr, *bound};
+    return std::nullopt;
   }
 
   template <typename Fn> static void forEachConjunct(const clang::Expr *E, Fn fn) {
@@ -288,6 +356,81 @@ private:
       return;
     }
     fn(E);
+  }
+
+  /// Every write to a local variable in the body.
+  struct Writes {
+    std::vector<const clang::Expr *> values; ///< Initializer and plain assignments.
+    bool raised = false;                     ///< Incremented or added to.
+    bool lowered = false;                    ///< Decremented or subtracted from.
+    bool opaque = false;                     ///< Any other write, or its address taken.
+  };
+
+  const Writes &writesOf(const clang::VarDecl *var) const {
+    auto cached = _Writes.find(var);
+    if (cached != _Writes.end()) return cached->second;
+    Writes &writes = _Writes[var];
+    if (const clang::Expr *init = var->getInit()) writes.values.push_back(init);
+    struct Finder : clang::RecursiveASTVisitor<Finder> {
+      const Analyzer &self;
+      const clang::VarDecl *var;
+      Writes &writes;
+      bool VisitDeclRefExpr(clang::DeclRefExpr *E) {
+        if (E->getDecl() != var) return true;
+        const clang::Stmt *use = E;
+        const clang::Stmt *parent = self.climb(use);
+        if (const auto *unary = llvm::dyn_cast_or_null<clang::UnaryOperator>(parent)) {
+          if (unary->isIncrementOp()) writes.raised = true;
+          else if (unary->isDecrementOp())
+            writes.lowered = true;
+          else if (unary->getOpcode() == clang::UO_AddrOf)
+            writes.opaque = true;
+        } else if (const auto *binary = llvm::dyn_cast_or_null<clang::BinaryOperator>(parent);
+                   binary && binary->isAssignmentOp() && binary->getLHS() == use) {
+          std::optional<int64_t> by = self.constant(binary->getRHS());
+          if (binary->getOpcode() == clang::BO_Assign) writes.values.push_back(binary->getRHS());
+          else if (binary->getOpcode() == clang::BO_AddAssign && by && *by >= 0)
+            writes.raised = true;
+          else if (binary->getOpcode() == clang::BO_SubAssign && by && *by >= 0)
+            writes.lowered = true;
+          else
+            writes.opaque = true;
+        }
+        return true;
+      }
+    } finder{{}, *this, var, writes};
+    finder.TraverseStmt(_Body);
+    return writes;
+  }
+
+  /// The largest value ever stored in @p var, each value bounded where it is stored.
+  std::optional<Term> assignedUpper(const clang::VarDecl *var) const {
+    if (!_Evaluating.insert(var).second) return std::nullopt; // defined in terms of itself
+    const Writes &writes = writesOf(var);
+    std::optional<Term> max;
+    if (!writes.opaque && !writes.raised && !writes.values.empty()) {
+      max = upper(writes.values.front(), writes.values.front());
+      for (size_t i = 1; max && i < writes.values.size(); ++i)
+        max = join(max, upper(writes.values[i], writes.values[i]));
+    }
+    _Evaluating.erase(var);
+    return max;
+  }
+
+  /// The smallest value ever stored in @p var, when it is a constant.
+  std::optional<int64_t> assignedLower(const clang::VarDecl *var) const {
+    if (!_Evaluating.insert(var).second) return std::nullopt;
+    const Writes &writes = writesOf(var);
+    std::optional<int64_t> min;
+    if (!writes.opaque && !writes.lowered && !writes.values.empty()) {
+      min = lower(writes.values.front(), writes.values.front());
+      for (size_t i = 1; min && i < writes.values.size(); ++i) {
+        std::optional<int64_t> next = lower(writes.values[i], writes.values[i]);
+        min = next ? std::optional<int64_t>(std::min(*min, *next)) : std::nullopt;
+      }
+    }
+    _Evaluating.erase(var);
+    return min;
   }
 
   /// True if @p use sits in an index, a pointer offset or an external call's arguments alongside a
@@ -329,10 +472,15 @@ private:
                        [&](const clang::Stmt *child) { return mentionsPointer(child); });
   }
 
-  /// The value of @p E when it is a constant expression.
+  /// The value of @p E when constant, including file-scope integers nothing writes.
   std::optional<int64_t> constant(const clang::Expr *E) const {
+    E = stripped(E);
+    if (const auto *ref = llvm::dyn_cast<clang::DeclRefExpr>(E))
+      if (const auto *var = llvm::dyn_cast<clang::VarDecl>(ref->getDecl()))
+        if (auto fixed = _Fixed.find(var->getCanonicalDecl()); fixed != _Fixed.end())
+          return fixed->second;
     clang::Expr::EvalResult result;
-    if (!stripped(E)->EvaluateAsInt(result, _C)) return std::nullopt;
+    if (!E->EvaluateAsInt(result, _C)) return std::nullopt;
     const llvm::APSInt &value = result.Val.getInt();
     if (value.getSignificantBits() > 63) return std::nullopt;
     return value.getExtValue();
@@ -341,6 +489,12 @@ private:
   static std::optional<Term> plus(std::optional<Term> a, std::optional<Term> b) {
     if (!a || !b || (a->param && b->param)) return std::nullopt;
     return Term{a->param ? a->param : b->param, a->offset + b->offset};
+  }
+
+  /// The larger of two upper bounds, when they are comparable.
+  static std::optional<Term> join(std::optional<Term> a, std::optional<Term> b) {
+    if (!a || !b || a->param != b->param) return std::nullopt;
+    return Term{a->param, std::max(a->offset, b->offset)};
   }
 
   /// Advances @p use past parens and implicit casts; returns its parent, or null at the root.
@@ -385,8 +539,11 @@ private:
   static constexpr unsigned kMaxDepth = 64;
 
   clang::ASTContext &_C;
+  const std::map<const clang::VarDecl *, int64_t> &_Fixed;
   clang::Stmt *_Body;
   clang::ParentMap _PM;
+  mutable std::map<const clang::VarDecl *, Writes> _Writes;
+  mutable std::set<const clang::VarDecl *> _Evaluating;
   mutable unsigned _Depth = 0;
   std::vector<const clang::ParmVarDecl *> _Params;
   std::map<const clang::ParmVarDecl *, unsigned> _Position;
@@ -394,14 +551,65 @@ private:
   std::set<const clang::ParmVarDecl *> _Raised;         ///< Integer params increased or reassigned.
 };
 
+/// Collects file-scope integers with a constant initializer that nothing in the TU writes.
+class FixedGlobals : public clang::RecursiveASTVisitor<FixedGlobals> {
+public:
+  explicit FixedGlobals(clang::ASTContext &C) : _C(C) {}
+
+  bool VisitVarDecl(clang::VarDecl *var) {
+    const clang::VarDecl *def = var->getCanonicalDecl();
+    const clang::Expr *init = var->getAnyInitializer();
+    if (!def->isFileVarDecl() || !def->getType()->isIntegerType() ||
+        def->getType().isVolatileQualified() || !init)
+      return true;
+    clang::Expr::EvalResult result;
+    if (init->EvaluateAsInt(result, _C) && result.Val.getInt().getSignificantBits() <= 63)
+      _Initial[def] = result.Val.getInt().getExtValue();
+    return true;
+  }
+
+  bool VisitUnaryOperator(clang::UnaryOperator *E) {
+    if (E->isIncrementDecrementOp() || E->getOpcode() == clang::UO_AddrOf)
+      markWritten(E->getSubExpr());
+    return true;
+  }
+
+  bool VisitBinaryOperator(clang::BinaryOperator *E) {
+    if (E->isAssignmentOp()) markWritten(E->getLHS());
+    return true;
+  }
+
+  std::map<const clang::VarDecl *, int64_t> result() const {
+    std::map<const clang::VarDecl *, int64_t> fixed;
+    for (const auto &[var, value] : _Initial)
+      if (!_Written.count(var)) fixed[var] = value;
+    return fixed;
+  }
+
+private:
+  void markWritten(const clang::Expr *E) {
+    if (const auto *ref = llvm::dyn_cast<clang::DeclRefExpr>(stripped(E)))
+      if (const auto *var = llvm::dyn_cast<clang::VarDecl>(ref->getDecl()))
+        _Written.insert(var->getCanonicalDecl());
+  }
+
+  clang::ASTContext &_C;
+  std::map<const clang::VarDecl *, int64_t> _Initial;
+  std::set<const clang::VarDecl *> _Written;
+};
+
 } // namespace
 
-IndexUsageAnalyzer::IndexUsageAnalyzer(clang::ASTContext &context) : _Context(context) {}
+IndexUsageAnalyzer::IndexUsageAnalyzer(clang::ASTContext &context) : _Context(context) {
+  FixedGlobals globals(context);
+  globals.TraverseDecl(context.getTranslationUnitDecl());
+  _Fixed = globals.result();
+}
 
 IndexUsage IndexUsageAnalyzer::analyze(const clang::FunctionDecl *func) const {
   clang::Stmt *body = func->getBody();
   if (!body) return {};
-  Analyzer analyzer(func, _Context);
+  Analyzer analyzer(func, _Context, _Fixed);
   analyzer.TraverseStmt(body);
   return analyzer.finish();
 }

@@ -81,12 +81,19 @@ of a down-counting loop), or as an integer argument of a library call taking `p`
 (`memcpy(p, q, n)`). Calls to in-file functions are havocked away, so passing `p` to one
 is not a use.
 
-An index is bounded by its largest value: a constant, or one integer parameter plus a
-constant, through `+` and `-` a constant. `#define` constants need nothing special, since
-they are literals by the time an AST exists. The only local that has a bound is the
-variable of an up-counting `for` loop that initialises it and writes it nowhere but its
-step: the limit in its condition (`i < n` gives `n - 1`, `i <= n` gives `n`). Any other
-index gives up.
+Index bounds are worked out as a largest value (a constant, or one integer parameter plus
+a constant) with a constant smallest value alongside, so `j < SIZE - i - 1` subtracts
+`i`'s *smallest* value. The sources of a bound are:
+
+- a `for` variable: the start on the side it moves away from, the condition on the other;
+- any other local: every value ever assigned to it, each bounded where it is assigned
+  (`min = i; ... min = j;`). A decrement can't raise the largest value; anything else
+  (an increment, a compound write, its address taken, a self-reference) gives up;
+- `x % y` with a positive constant `y`: below `y`;
+- a file-scope integer with a constant initializer that nothing in the translation unit
+  writes or takes the address of (`static int SIZE = 16;`). A benchmark is a closed
+  program, so its initial value is its only value. `#define` constants need nothing
+  special, since they are literals by the time an AST exists.
 
 - **Sizing.** Constant evidence sizes `p`'s storage exactly when everything about `p` is
   understood: the analysis is conclusive, no integer bounds `p`, and no library call

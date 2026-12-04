@@ -39,6 +39,9 @@ struct IndexUsage {
 /**
  * @brief Analyses how the function bodies of one translation unit index their
  * pointer parameters.
+ *
+ * File-scope integers with a constant initializer that nothing in the
+ * translation unit writes count as constants.
  */
 class IndexUsageAnalyzer {
 public:
@@ -47,9 +50,9 @@ public:
   /**
    * @brief Collects how @p func's body indexes its pointer parameters: constant
    * indices, and integer parameters that bound an index directly, as a @c for
-   * loop's limit, or as the length argument of a library call. An index is
-   * bounded by constants, integer parameters, @c + and @c - a constant, and the
-   * limit of an up-counting @c for loop.
+   * loop's limit, or as the length argument of a library call. Index bounds may
+   * involve loop variables, locals bounded by every value assigned to them,
+   * and @c % by a positive constant.
    *
    * Inconclusive when a pointer escapes (assigned, stepped, returned, cast,
    * passed through an indirect call), an index has no recognisable bound, or a
@@ -63,4 +66,5 @@ public:
 
 private:
   clang::ASTContext &_Context;
+  std::map<const clang::VarDecl *, int64_t> _Fixed; ///< Canonical decl -> its unchanging value.
 };

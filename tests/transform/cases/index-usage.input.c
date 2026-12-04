@@ -20,6 +20,13 @@ int inclusive(int *a, int n) {
   return s;
 }
 
+// Counting down from n - 1 reaches index n - 1.
+int down(int *a, int n) {
+  int s = 0;
+  for (int i = n - 1; i >= 0; i--) s += a[i];
+  return s;
+}
+
 // A library length bounds the bytes it touches in both buffers.
 void copy(char *dst, const char *src, unsigned long n) { memcpy(dst, src, n); }
 
@@ -37,6 +44,54 @@ int walk(int *a, int n, int k) {
 int raised(int *a, int n) {
   n++;
   return a[n];
+}
+
+// A file-scope integer nothing writes is a constant.
+static int SIZE = 12;
+
+// The inner limit subtracts the outer loop variable at its smallest.
+void bubble(int *a) {
+  for (int i = 0; i < SIZE - 1; i++)
+    for (int j = 0; j < SIZE - i - 1; j++)
+      if (a[j] > a[j + 1]) {
+        int t = a[j];
+        a[j] = a[j + 1];
+        a[j + 1] = t;
+      }
+}
+
+// A local is bounded by every value assigned to it; decrements only lower it.
+void insertion(int *a) {
+  for (int i = 0; i < SIZE; i++) {
+    int val = a[i];
+    int j = i - 1;
+    while (j >= 0 && a[j] > val) {
+      a[j + 1] = a[j];
+      j--;
+    }
+    a[j + 1] = val;
+  }
+}
+
+// Each assignment is bounded where it happens.
+int smallest(int *a) {
+  int min = 0;
+  for (int j = 1; j < SIZE; j++)
+    if (a[j] < a[min]) min = j;
+  return min;
+}
+
+// x % SIZE stays below SIZE.
+int pick(int *a, int x) { return a[x % SIZE]; }
+
+static int written = 4;
+void grow(void) { written++; }
+
+// A global something writes is not a constant.
+int read_written(int *a) {
+  int s = 0;
+  for (int i = 0; i < written; i++) s += a[i];
+  return s;
 }
 
 // Indices still link when other uses can't be followed; k reaches nothing and is left alone.
