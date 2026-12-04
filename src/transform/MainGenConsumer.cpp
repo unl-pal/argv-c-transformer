@@ -53,6 +53,7 @@ void MainGenConsumer::HandleTranslationUnit(clang::ASTContext &Context) {
     if (semiLoc.isValid()) _Rewriter.RemoveText(clang::SourceRange(func->getBeginLoc(), semiLoc));
   }
 
+  IndexUsageAnalyzer indices(Context);
   std::string harness;
   for (const clang::FunctionDecl *func : defined) {
     if (_DiscardedFunctions->count(func->getNameAsString())) {
@@ -71,7 +72,7 @@ void MainGenConsumer::HandleTranslationUnit(clang::ASTContext &Context) {
                       " not harnessed");
       continue;
     }
-    HarnessCall call = genCallHarness(func, Context);
+    HarnessCall call = genCallHarness(func, Context, indices);
     if (!call.viable) {
       debugLog(2, "[transform] unsupported parameter type; " + func->getNameAsString() +
                       " not harnessed");
@@ -159,7 +160,8 @@ std::vector<std::string> linkLimits(const std::map<IndexTarget, int64_t> &links,
 } // namespace
 
 MainGenConsumer::HarnessCall MainGenConsumer::genCallHarness(const clang::FunctionDecl *func,
-                                                             clang::ASTContext &Context) {
+                                                             clang::ASTContext &Context,
+                                                             const IndexUsageAnalyzer &indices) {
   const clang::SourceManager &mgr = Context.getSourceManager();
   HarnessCall call;
 
@@ -176,7 +178,7 @@ MainGenConsumer::HarnessCall MainGenConsumer::genCallHarness(const clang::Functi
     plans.push_back(plan);
   }
 
-  IndexUsage usage = analyzeIndexUsage(func, Context);
+  IndexUsage usage = indices.analyze(func);
   if (anyPointer) sizeFromIndices(plans, usage, _Havoc);
 
   unsigned counter = _LocalCounter;

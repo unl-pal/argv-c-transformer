@@ -35,6 +35,19 @@ inline bool isIndexInteger(clang::QualType type) {
   return type->isIntegerType() && !type->isBooleanType() && !type->isEnumeralType();
 }
 
-/// Analyses how @p func's body indexes memory; see @c IndexUsage and "Index Usage" in
-/// docs/Design.md.
-IndexUsage analyzeIndexUsage(const clang::FunctionDecl *func, clang::ASTContext &context);
+/**
+ * @brief Analyses how one translation unit's function bodies index memory.
+ * File-scope integers with a constant initializer that nothing in the
+ * translation unit writes count as constants.
+ */
+class IndexUsageAnalyzer {
+public:
+  explicit IndexUsageAnalyzer(clang::ASTContext &context);
+
+  /// How @p func's body indexes memory; see @c IndexUsage and "Index Usage" in docs/Design.md.
+  IndexUsage analyze(const clang::FunctionDecl *func) const;
+
+private:
+  clang::ASTContext &_Context;
+  std::map<const clang::VarDecl *, int64_t> _Fixed; ///< Canonical decl -> its unchanging value.
+};
