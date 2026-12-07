@@ -18,7 +18,6 @@
 #include <clang/Lex/Lexer.h>
 #include <llvm/Support/Casting.h>
 #include <algorithm>
-#include <cctype>
 #include <optional>
 #include <set>
 #include <string>
@@ -54,7 +53,6 @@ void MainGenConsumer::HandleTranslationUnit(clang::ASTContext &Context) {
     if (semiLoc.isValid()) _Rewriter.RemoveText(clang::SourceRange(func->getBeginLoc(), semiLoc));
   }
 
-  IndexUsageAnalyzer indices(Context);
   std::string harness;
   for (const clang::FunctionDecl *func : defined) {
     if (_DiscardedFunctions->count(func->getNameAsString())) {
@@ -73,7 +71,7 @@ void MainGenConsumer::HandleTranslationUnit(clang::ASTContext &Context) {
                       " not harnessed");
       continue;
     }
-    HarnessCall call = genCallHarness(func, Context, indices);
+    HarnessCall call = genCallHarness(func, Context);
     if (!call.viable) {
       debugLog(2, "[transform] unsupported parameter type; " + func->getNameAsString() +
                       " not harnessed");
@@ -120,25 +118,17 @@ std::string clampBound(const std::vector<PointerPlan> &plans) {
   bool unbounded = false;
   for (const PointerPlan &plan : plans) {
     if (!plan.viable) continue;
-    const auto *array =
-        plan.shape == PointerShape::Array
-            ? llvm::dyn_cast<clang::ConstantArrayType>(plan.type->getAsArrayTypeUnsafe())
-            : nullptr;
-    if (!array && !plan.elems) {
+    std::optional<uint64_t> size = fixedElementCount(plan);
+    if (!size) {
       unbounded = true;
       continue;
     }
-    uint64_t size = plan.elems ? *plan.elems : array->getSize().getZExtValue();
-    if (!fewest || size < *fewest) fewest = size;
+    if (!fewest || *size < *fewest) fewest = size;
   }
   if (!fewest) return "__HAVOC_ARRAY_ELEMS";
   std::string n = std::to_string(*fewest);
   if (!unbounded) return n;
   return "(" + n + " < __HAVOC_ARRAY_ELEMS ? " + n + " : __HAVOC_ARRAY_ELEMS)";
-}
-
-bool isClampable(clang::QualType type) {
-  return type->isIntegerType() && !type->isBooleanType() && !type->isEnumeralType();
 }
 
 /**
@@ -149,56 +139,55 @@ bool isClampable(clang::QualType type) {
 void sizeFromIndices(std::vector<PointerPlan> &plans, const IndexUsage &usage,
                      const HavocBounds &havoc) {
   std::set<unsigned> linked;
-  for (const auto &entry : usage.links)
-    for (const IndexLink &link : entry.second)
-      if (link.pointer) linked.insert(*link.pointer);
+  for (const auto &[integer, links] : usage.links)
+    for (const IndexLink &link : links)
+      if (link.target.pointer) linked.insert(*link.target.pointer);
   for (auto [pos, need] : usage.minElems) {
     PointerPlan &plan = plans[pos];
-    if (!plan.viable) continue;
-    uint64_t fallback;
-    switch (plan.shape) {
-    case PointerShape::CString:
+    if (!plan.viable || plan.shape == PointerShape::Opaque) continue;
+    if (plan.shape == PointerShape::CString)
       need += 1; // the fill terminates the last byte, so keep the indexed ones nondet
-      fallback = havoc.strMax;
-      break;
-    case PointerShape::Array:
-      fallback = llvm::cast<clang::ConstantArrayType>(plan.type->getAsArrayTypeUnsafe())
-                     ->getSize()
-                     .getZExtValue();
-      break;
-    case PointerShape::Block:
-    case PointerShape::Record:
-      fallback = havoc.arrayElems;
-      break;
-    default:
-      continue;
-    }
+    uint64_t fallback = storageElementCount(plan, havoc).value;
     bool exact = usage.conclusive && plan.shape != PointerShape::Array && !linked.count(pos) &&
                  !usage.passedToLibrary.count(pos);
     if (exact ? need != fallback : need > fallback) plan.elems = need;
   }
 }
 
-bool isNumber(const std::string &text) {
-  return !text.empty() &&
-         std::all_of(text.begin() + (text[0] == '-'), text.end(),
-                     [](unsigned char c) { return std::isdigit(c); }) &&
-         text != "-";
-}
-
-/// The value an integer must stay below so that it plus @p offset indexes inside @p count.
-std::string limitFor(const std::string &count, int64_t offset) {
-  if (offset == 0) return count;
-  if (isNumber(count)) return std::to_string(static_cast<int64_t>(std::stoull(count)) - offset);
-  return "(" + count + (offset > 0 ? " - " : " + ") +
-         std::to_string(offset > 0 ? offset : -offset) + ")";
+/**
+ * @brief What an integer param must stay below for each index in @p links to
+ * stay inside its target. Literal limits fold into the tightest; macro ones
+ * stay separate so the benchmark can be retuned. A link with no room left is
+ * dropped: every value overflows, and a clamp would hide that.
+ */
+std::vector<std::string> linkLimits(const std::set<IndexLink> &links,
+                                    const std::vector<PointerPlan> &plans,
+                                    const HavocBounds &havoc) {
+  std::optional<int64_t> tightest;
+  std::vector<std::string> limits;
+  for (const auto &[target, offset] : links) {
+    if (!target.pointer && !havoc.clampFixedArrays) continue;
+    ElementCount count = target.pointer ? storageElementCount(plans[*target.pointer], havoc)
+                                        : ElementCount{target.elems, ""};
+    int64_t room = static_cast<int64_t>(count.value) - offset;
+    if (room <= 0) continue;
+    if (count.macro.empty()) {
+      tightest = std::min(tightest.value_or(room), room);
+      continue;
+    }
+    std::string limit = offset == 0 ? count.macro
+                                    : "(" + count.macro + (offset > 0 ? " - " : " + ") +
+                                          std::to_string(offset > 0 ? offset : -offset) + ")";
+    if (std::find(limits.begin(), limits.end(), limit) == limits.end()) limits.push_back(limit);
+  }
+  if (tightest) limits.insert(limits.begin(), std::to_string(*tightest));
+  return limits;
 }
 
 } // namespace
 
 MainGenConsumer::HarnessCall MainGenConsumer::genCallHarness(const clang::FunctionDecl *func,
-                                                             clang::ASTContext &Context,
-                                                             const IndexUsageAnalyzer &indices) {
+                                                             clang::ASTContext &Context) {
   const clang::SourceManager &mgr = Context.getSourceManager();
   HarnessCall call;
 
@@ -215,11 +204,8 @@ MainGenConsumer::HarnessCall MainGenConsumer::genCallHarness(const clang::Functi
     plans.push_back(plan);
   }
 
-  IndexUsage usage;
-  if (anyPointer) {
-    usage = indices.analyze(func);
-    sizeFromIndices(plans, usage, _Havoc);
-  }
+  IndexUsage usage = analyzeIndexUsage(func, Context);
+  if (anyPointer) sizeFromIndices(plans, usage, _Havoc);
 
   unsigned counter = _LocalCounter;
   std::string bound = clampBound(plans);
@@ -239,28 +225,14 @@ MainGenConsumer::HarnessCall MainGenConsumer::genCallHarness(const clang::Functi
     }
 
     std::vector<std::string> limits;
-    if (_Havoc.clampIntegers && anyPointer && isClampable(declared)) {
-      if (auto links = usage.links.find(i); links != usage.links.end()) {
-        std::optional<int64_t> tightest; // numeric limits fold to one; macro ones stay retunable
-        for (const IndexLink &link : links->second) {
-          if (!link.pointer && !_Havoc.clampFixedArrays) continue;
-          std::string count =
-              link.pointer ? storageElementCount(plans[*link.pointer]) : std::to_string(link.elems);
-          std::string limit = limitFor(count, link.offset);
-          if (isNumber(limit)) {
-            int64_t value = std::stoll(limit);
-            if (!tightest || value < *tightest) tightest = value;
-          } else if (std::find(limits.begin(), limits.end(), limit) == limits.end()) {
-            limits.push_back(limit);
-          }
-        }
-        if (tightest) limits.insert(limits.begin(), std::to_string(*tightest));
-      } else if (!usage.conclusive &&
-                 (_Havoc.clampUnlinked == HavocBounds::ClampUnlinked::All ||
-                  (_Havoc.clampUnlinked == HavocBounds::ClampUnlinked::Reaching &&
-                   usage.reaching.count(i)))) { // may index what the analysis couldn't follow
+    if (_Havoc.clampIntegers && isIndexInteger(declared)) {
+      if (auto links = usage.links.find(i); links != usage.links.end())
+        limits = linkLimits(links->second, plans, _Havoc);
+      else if (anyPointer && !usage.conclusive &&
+               (_Havoc.clampUnlinked == HavocBounds::ClampUnlinked::All ||
+                (_Havoc.clampUnlinked == HavocBounds::ClampUnlinked::Reaching &&
+                 usage.reaching.count(i)))) // may index what the analysis couldn't follow
         limits.push_back(bound);
-      }
     }
     if (!limits.empty()) {
       std::string local = "__h" + std::to_string(counter++);

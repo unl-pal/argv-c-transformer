@@ -52,17 +52,11 @@ flowchart LR
 
 ### Caller Assumptions
 
-The harness stands in for every caller a function could have. Wherever it has to choose
-a value, it chooses one a caller that honours the function's contract could pass. Each
-such choice is a border. A bug the function shows only when called outside the
-assumption is masked; a bug it shows inside is covered. The opposite failure, a bug the
-harness plants that no real caller could trigger, is never accepted, so every border
-leans toward masking. That makes each assumption a claim about the function's contract
-that the benchmark cannot check, and this list is the accounting of them.
-
-Where a border is a heuristic rather than forced by how the harness works, it should be
-configurable, so a user who wants the function checked against any caller can move it.
-The last column says how; "none" marks a candidate for a setting.
+Wherever the harness chooses a value, it picks one a caller honouring the function's
+contract could pass. A bug that needs a caller outside that assumption is masked; the
+harness never plants a bug no real caller could trigger, so every border leans toward
+masking. A border that is a heuristic should be configurable; "none" in the last column
+marks a candidate for a setting.
 
 | Assumption | What it masks | Adjust |
 |---|---|---|
@@ -106,9 +100,9 @@ uses, so a pointer-param function survives filtering exactly when the harness ca
 ### Index Usage
 
 Storage size and integer clamping are both driven by how the body accesses memory
-(`IndexUsageAnalyzer`, `src/transform/IndexUsage.cpp`). The analysis starts from the
+(`analyzeIndexUsage`, `src/transform/IndexUsage.cpp`). The analysis starts from the
 accesses, not the parameters: every `x[i]`, `*(x + i)`, `*x` and `x->f`, and every
-library call that takes a buffer (`memcpy(x, q, n)`). For each, it asks two questions:
+buffer a library call's prototype names (`memcpy(x, q, n)`). For each, it asks two questions:
 
 - **What does `x` index?** A pointer parameter, whose storage the harness sizes; a
   constant-size array, whose length is in its type (a local `buf[16]`, a global, a field
@@ -119,7 +113,10 @@ library call that takes a buffer (`memcpy(x, q, n)`). For each, it asks two ques
   since they are literals by the time an AST exists. The only local that has a bound is
   the variable of an up-counting `for` loop that initialises it and writes it nowhere but
   its step: the limit in its condition (`i < n` gives `n - 1`, `i <= n` gives `n`). A
-  library call's integer argument is a length, so it reaches index `n - 1`.
+  library call's `size_t` argument is a length, so it reaches index `n - 1` in each
+  buffer the call takes, except a string literal, which string functions read only up
+  to its terminator. Other integer arguments (`memset`'s fill byte, a printed value)
+  bound nothing.
 
 Only the two ends are tied to parameters, because `main` is the only place the harness
 acts: it sizes only pointer parameters' storage, and chooses only integer parameters'
@@ -145,10 +142,12 @@ names are all it reads only if the pointer goes nowhere else.
 - **Clamping.** Each linked integer is bounded so its largest index stays inside what it
   indexes: `if (n < 0 || n >= K - offset) abort();` (the signedness check dropped for
   unsigned types), one condition per link. `K` is a pointer parameter's storage count,
-  or a constant-size array's length (`clampFixedArrays`, default on). This holds whether
-  or not the analysis is conclusive: a link is positive evidence, and uses the analysis
-  could not follow don't undo it. In a conclusive function, integers that index nothing
-  are left as raw nondet values.
+  or a constant-size array's length (`clampFixedArrays`, default on), with or without a
+  pointer parameter beside it. This holds whether or not the analysis is conclusive: a
+  link is positive evidence, and uses the analysis could not follow don't undo it. A
+  link with no room (`buf[n + 10]` into `char buf[4]`) is dropped rather than clamped,
+  since every value overflows and a clamp would make the call unreachable. In a
+  conclusive function, integers that index nothing are left as raw nondet values.
 - **Inconclusive fallback.** When a pointer parameter escapes (assigned, stepped with
   `p++`, returned, cast, a ternary branch, an indirect call), an index has no
   recognisable bound and is into a pointer parameter or names an integer parameter (a
@@ -168,12 +167,10 @@ names are all it reads only if the pointer goes nowhere else.
     out-of-bounds false alarms from an index the analysis couldn't follow.
 
   Measured over 228 repositories (21,488 harnessed functions with a pointer and an
-  integer parameter), the analysis is conclusive for 48%. In the inconclusive half, 7% of
+  integer parameter) before constant-size arrays were linked, so approximate, the
+  analysis is conclusive for 48%. In the inconclusive half, 7% of
   integers are linked, 16% reach an access without a link, and 77% appear in no index
   expression at all, which is what `all` over-constrains.
-
-Every clamp assumes the caller passes an integer that fits what it indexes; see "Caller
-Assumptions" above for what that masks and how to turn each one off.
 
 Possible improvements, in rough order of payoff:
 
@@ -183,14 +180,9 @@ Possible improvements, in rough order of payoff:
   is left inconclusive for now.
 - **Indirect reach.** `reaching` only sees an integer written directly in the access
   (or loop condition); `int len = n; p[len * 2]` is not reaching.
-- **Pointer copies** (`T *q = p;`, `T *end = p + n;`, `return p;`) give up.
 - **Storage of unknown size.** A havocked return's storage has a known count, so an
   index into it could link too. Record fields at depth >= 1 (`b->data[i]` bounded by
   `b->len`) would need the bound placed on a field after the fill.
-
-Guards are not analysed: in `n < 2 ? a[n] : 0` the clamp still bounds `n` by `a`'s
-size. That over-constrains, which only ever removes behaviour; it never adds an
-out-of-bounds access.
 
 ### Pointer Shapes
 

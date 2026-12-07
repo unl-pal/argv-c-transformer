@@ -5,7 +5,6 @@
 #pragma once
 
 #include "HavocBounds.hpp"
-#include "IndexUsage.hpp"
 
 #include <clang/AST/ASTConsumer.h>
 #include <clang/AST/ASTContext.h>
@@ -77,12 +76,8 @@ private:
    * Primitive parameters become {@code __VERIFIER_nondet_*()} calls; pointer
    * parameters are classified by {@code planPointer} and rendered by
    * {@code renderPointerStorage} as stack storage filled with
-   * {@code __VERIFIER_nondet_memory}, sized from the constant indices
-   * {@code indices} finds. When {@code clampIntegers} is set, each
-   * integer parameter that bounds an index is emitted as a local clamped so
-   * that index stays inside its pointer's storage; if the body's indexing can't
-   * be followed, the other integers {@code clampUnlinked} selects are clamped to
-   * the smallest storage.
+   * {@code __VERIFIER_nondet_memory}. Storage sizes and integer clamps follow
+   * {@code analyzeIndexUsage}.
    *
    * @param func    The function to synthesize a call for.
    * @param Context The AST context, for the SourceManager (telling types that
@@ -90,8 +85,7 @@ private:
    *                header).
    * @return The call; check {@code viable} before using it.
    */
-  HarnessCall genCallHarness(const clang::FunctionDecl *func, clang::ASTContext &Context,
-                             const IndexUsageAnalyzer &indices);
+  HarnessCall genCallHarness(const clang::FunctionDecl *func, clang::ASTContext &Context);
 
   /**
    * @brief Builds the harness body that invokes the renamed {@code original_main}.
