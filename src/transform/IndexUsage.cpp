@@ -48,12 +48,13 @@ const clang::Stmt *loopBody(const clang::Stmt *S) {
   return nullptr;
 }
 
-/// True if some variable named inside @p S satisfies @p pred.
-template <typename Pred> bool mentions(const clang::Stmt *S, Pred pred) {
+/// True if @p S names a pointer or array variable anywhere inside it.
+bool mentionsPointer(const clang::Stmt *S) {
   if (!S) return false;
-  if (const auto *ref = llvm::dyn_cast<clang::DeclRefExpr>(S)) return pred(ref->getDecl());
-  return std::any_of(S->child_begin(), S->child_end(),
-                     [&](const clang::Stmt *child) { return mentions(child, pred); });
+  if (const auto *ref = llvm::dyn_cast<clang::DeclRefExpr>(S))
+    if (const auto *var = llvm::dyn_cast<clang::VarDecl>(ref->getDecl()))
+      return var->getType()->isAnyPointerType() || var->getType()->isArrayType();
+  return std::any_of(S->child_begin(), S->child_end(), mentionsPointer);
 }
 
 enum class Write { None, Lowers, Raises };
@@ -141,9 +142,7 @@ private:
     std::optional<IndexTarget> target = resolve(base);
     std::optional<Term> max = index ? upper(index, site) : Term{};
     if (!max) {
-      if ((target && target->pointer) ||
-          mentions(index, [&](const clang::ValueDecl *d) { return intParam(d).has_value(); }))
-        inconclusive();
+      if ((target && target->pointer) || mentionsIntParam(index)) inconclusive();
       return;
     }
     if (!target) {
@@ -351,10 +350,6 @@ private:
   /// True if @p use sits in an index, a pointer offset or a library call's arguments alongside a
   /// pointer or array, or in the condition of a loop whose body uses one.
   bool reachesPointerAccess(const clang::Stmt *use) const {
-    auto isPointer = [](const clang::ValueDecl *d) {
-      const auto *var = llvm::dyn_cast<clang::VarDecl>(d);
-      return var && (var->getType()->isAnyPointerType() || var->getType()->isArrayType());
-    };
     for (const clang::Stmt *child = use, *up = _PM.getParent(use); up;
          child = up, up = _PM.getParent(up)) {
       if (const auto *subscript = llvm::dyn_cast<clang::ArraySubscriptExpr>(up))
@@ -366,14 +361,23 @@ private:
         const clang::FunctionDecl *callee = call->getDirectCallee();
         if (callee && !isLibraryCallee(callee)) return false; // an in-file call, havocked away
         return std::any_of(call->arg_begin(), call->arg_end(), [&](const clang::Expr *arg) {
-          return arg != child && mentions(arg, isPointer);
+          return arg != child && mentionsPointer(arg);
         });
       }
       if (const clang::Stmt *body = loopBody(up))
-        return condOf(up) == child && mentions(body, isPointer);
+        return condOf(up) == child && mentionsPointer(body);
       if (!llvm::isa<clang::Expr>(up)) return false;
     }
     return false;
+  }
+
+  /// True if @p S names an integer param anywhere inside it.
+  bool mentionsIntParam(const clang::Stmt *S) const {
+    if (!S) return false;
+    if (const auto *ref = llvm::dyn_cast<clang::DeclRefExpr>(S))
+      return intParam(ref->getDecl()).has_value();
+    return std::any_of(S->child_begin(), S->child_end(),
+                       [&](const clang::Stmt *child) { return mentionsIntParam(child); });
   }
 
   std::optional<unsigned> position(const clang::ValueDecl *decl) const {
