@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <string.h>
 
 // A constant loop bound sizes the storage exactly; the unrelated integer is not clamped.
@@ -82,3 +83,35 @@ int unknown(int *a, int n) { return a[0] + cursor[n]; }
 
 // sizeof is not evaluated, so its index bounds nothing.
 unsigned long measure(int *a, int n) { return sizeof(a[n]); }
+
+// Only a size_t argument is a length: memset's fill byte is a value and stays unclamped.
+void fill(char *p, int c, int n) { memset(p, c, n); }
+
+// A value printed into a buffer bounds nothing, and a literal format string is not a buffer.
+void print(char *out, int v, unsigned long n) {
+  char buf[8];
+  snprintf(buf, sizeof buf, "%d", v);
+  snprintf(out, n, "%s", buf);
+}
+
+// An offset past the array leaves no value in bounds, so the overflow is left for the verifier.
+int past(int *a, int n) {
+  char buf[4] = {0};
+  return buf[n + 10] + a[0];
+}
+
+// An integer indexing a local array is clamped with no pointer param beside it.
+int alone(int n) {
+  char buf[16] = {0};
+  return buf[n];
+}
+
+// A library length past the default grows the storage it touches.
+void padded(char *dst, const char *src, unsigned long n) { memcpy(dst, src, n + 20); }
+
+// A step past 1 can skip a != limit, so it bounds nothing and only reaching clamps n.
+int strided(int *a, int n) {
+  int s = 0;
+  for (int i = 0; i != n; i += 2) s += a[i];
+  return s;
+}

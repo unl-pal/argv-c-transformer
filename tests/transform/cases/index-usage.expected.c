@@ -5,6 +5,7 @@
 #define __HAVOC_ARRAY_ELEMS 8
 #include "argv_c_harness.h"
 
+#include <stdio.h>
 #include <string.h>
 
 // A constant loop bound sizes the storage exactly; the unrelated integer is not clamped.
@@ -89,6 +90,38 @@ int unknown(int *a, int n) { return a[0] + cursor[n]; }
 
 // sizeof is not evaluated, so its index bounds nothing.
 unsigned long measure(int *a, int n) { return sizeof(a[n]); }
+
+// Only a size_t argument is a length: memset's fill byte is a value and stays unclamped.
+void fill(char *p, int c, int n) { memset(p, c, n); }
+
+// A value printed into a buffer bounds nothing, and a literal format string is not a buffer.
+void print(char *out, int v, unsigned long n) {
+  char buf[8];
+  snprintf(buf, sizeof buf, "%d", v);
+  snprintf(out, n, "%s", buf);
+}
+
+// An offset past the array leaves no value in bounds, so the overflow is left for the verifier.
+int past(int *a, int n) {
+  char buf[4] = {0};
+  return buf[n + 10] + a[0];
+}
+
+// An integer indexing a local array is clamped with no pointer param beside it.
+int alone(int n) {
+  char buf[16] = {0};
+  return buf[n];
+}
+
+// A library length past the default grows the storage it touches.
+void padded(char *dst, const char *src, unsigned long n) { memcpy(dst, src, n + 20); }
+
+// A step past 1 can skip a != limit, so it bounds nothing and only reaching clamps n.
+int strided(int *a, int n) {
+  int s = 0;
+  for (int i = 0; i != n; i += 2) s += a[i];
+  return s;
+}
 
 int main(void) {
   {
@@ -223,6 +256,44 @@ int main(void) {
     for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
       __h35[__i0] = __VERIFIER_nondet_int();
     measure(__h35, __VERIFIER_nondet_int());
+  }
+  {
+    char __h36[__HAVOC_STR_MAX];
+    int __h37 = __VERIFIER_nondet_int();
+    if (__h37 < 0 || __h37 >= (__HAVOC_STR_MAX + 1)) abort();
+    fill(__havoc_cstring_fill(__h36, __HAVOC_STR_MAX), __VERIFIER_nondet_int(), __h37);
+  }
+  {
+    char __h38[__HAVOC_STR_MAX];
+    unsigned long __h39 = __VERIFIER_nondet_ulong();
+    if (__h39 >= (__HAVOC_STR_MAX + 1)) abort();
+    print(__havoc_cstring_fill(__h38, __HAVOC_STR_MAX), __VERIFIER_nondet_int(), __h39);
+  }
+  {
+    int __h40[1];
+    for (int __i0 = 0; __i0 < 1; ++__i0)
+      __h40[__i0] = __VERIFIER_nondet_int();
+    past(__h40, __VERIFIER_nondet_int());
+  }
+  {
+    int __h41 = __VERIFIER_nondet_int();
+    if (__h41 < 0 || __h41 >= 16) abort();
+    alone(__h41);
+  }
+  {
+    char __h42[21];
+    char __h43[21];
+    unsigned long __h44 = __VERIFIER_nondet_ulong();
+    if (__h44 >= 2) abort();
+    padded(__havoc_cstring_fill(__h42, 21), __havoc_cstring_fill(__h43, 21), __h44);
+  }
+  {
+    int __h45[__HAVOC_ARRAY_ELEMS];
+    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
+      __h45[__i0] = __VERIFIER_nondet_int();
+    int __h46 = __VERIFIER_nondet_int();
+    if (__h46 < 0 || __h46 >= __HAVOC_ARRAY_ELEMS) abort();
+    strided(__h45, __h46);
   }
   if (0) reach_error();
   return 0;

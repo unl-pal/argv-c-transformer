@@ -58,7 +58,7 @@ struct PointerPlan {
       path; ///< Members from the parent's element to this pointer.
   PointerShape shape = PointerShape::Opaque;
   bool viable = false;
-  std::string fwdDecl; ///< For an opaque pointee.
+  std::string fwdDecl;           ///< For an opaque pointee.
   std::optional<uint64_t> elems; ///< Element count to use instead of the shape's default.
   std::vector<PointerPlan>
       fields; ///< Pointers inside each element, assigned after the nondet fill.
@@ -76,11 +76,19 @@ struct PointerPlan {
 PointerPlan planPointer(clang::QualType QT, const clang::SourceManager &mgr,
                         const HavocBounds &havoc);
 
-/**
- * @brief The element count of @p plan's top-level storage: a literal, or the
- * @c __HAVOC_* macro for its shape.
- */
-std::string storageElementCount(const PointerPlan &plan);
+/// @p plan's top-level element count when it is a literal (@c elems or a declared @c T[N]).
+std::optional<uint64_t> fixedElementCount(const PointerPlan &plan);
+
+/// An element count under the configured bounds, spelled as @c macro when it is retunable.
+struct ElementCount {
+  uint64_t value;
+  std::string macro; ///< Empty for a literal count.
+
+  std::string spelling() const { return macro.empty() ? std::to_string(value) : macro; }
+};
+
+/// @p plan's top-level element count: a literal, or its shape's @c __HAVOC_* macro.
+ElementCount storageElementCount(const PointerPlan &plan, const HavocBounds &havoc);
 
 /**
  * @brief A pointer havocked in statement position: setup plus the argument.

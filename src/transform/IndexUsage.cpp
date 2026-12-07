@@ -15,20 +15,14 @@
 #include <optional>
 #include <set>
 #include <utility>
-#include <vector>
 
 namespace {
 
-/// The largest value an index reaches: @c param + @c offset, or @c offset alone when constant.
+/// The largest value an index reaches: integer param @c param + @c offset, or @c offset alone.
 struct Term {
-  const clang::ParmVarDecl *param = nullptr;
+  std::optional<unsigned> param;
   int64_t offset = 0;
 };
-
-bool isIntParam(const clang::ParmVarDecl *parm) {
-  clang::QualType type = parm->getType();
-  return type->isIntegerType() && !type->isBooleanType() && !type->isEnumeralType();
-}
 
 const clang::Expr *stripped(const clang::Expr *E) { return E ? E->IgnoreParenImpCasts() : nullptr; }
 
@@ -37,21 +31,50 @@ bool refersTo(const clang::Expr *E, const clang::ValueDecl *decl) {
   return ref && ref->getDecl() == decl;
 }
 
-/// What an access indexes: a pointer param, or an array of @c elems elements.
-struct Target {
-  std::optional<unsigned> pointer;
-  uint64_t elems = 0;
-};
+/// The condition of a branch, loop or conditional operator; null for anything else.
+const clang::Expr *condOf(const clang::Stmt *S) {
+  if (const auto *s = llvm::dyn_cast<clang::IfStmt>(S)) return s->getCond();
+  if (const auto *s = llvm::dyn_cast<clang::WhileStmt>(S)) return s->getCond();
+  if (const auto *s = llvm::dyn_cast<clang::DoStmt>(S)) return s->getCond();
+  if (const auto *s = llvm::dyn_cast<clang::ForStmt>(S)) return s->getCond();
+  if (const auto *s = llvm::dyn_cast<clang::ConditionalOperator>(S)) return s->getCond();
+  return nullptr;
+}
+
+const clang::Stmt *loopBody(const clang::Stmt *S) {
+  if (const auto *s = llvm::dyn_cast<clang::WhileStmt>(S)) return s->getBody();
+  if (const auto *s = llvm::dyn_cast<clang::DoStmt>(S)) return s->getBody();
+  if (const auto *s = llvm::dyn_cast<clang::ForStmt>(S)) return s->getBody();
+  return nullptr;
+}
+
+/// True if some variable named inside @p S satisfies @p pred.
+template <typename Pred> bool mentions(const clang::Stmt *S, Pred pred) {
+  if (!S) return false;
+  if (const auto *ref = llvm::dyn_cast<clang::DeclRefExpr>(S)) return pred(ref->getDecl());
+  return std::any_of(S->child_begin(), S->child_end(),
+                     [&](const clang::Stmt *child) { return mentions(child, pred); });
+}
+
+enum class Write { None, Lowers, Raises };
+
+/// How @p parent writes @p use: taking its address counts as raising it.
+Write writeOf(const clang::Stmt *use, const clang::Stmt *parent) {
+  if (const auto *unary = llvm::dyn_cast_or_null<clang::UnaryOperator>(parent)) {
+    if (unary->isDecrementOp()) return Write::Lowers;
+    return unary->isIncrementOp() || unary->getOpcode() == clang::UO_AddrOf ? Write::Raises
+                                                                            : Write::None;
+  }
+  const auto *binary = llvm::dyn_cast_or_null<clang::BinaryOperator>(parent);
+  if (!binary || !binary->isAssignmentOp() || binary->getLHS() != use) return Write::None;
+  return binary->getOpcode() == clang::BO_SubAssign ? Write::Lowers : Write::Raises;
+}
 
 class Analyzer : public clang::RecursiveASTVisitor<Analyzer> {
 public:
-  Analyzer(const clang::FunctionDecl *func, clang::ASTContext &C)
-      : _C(C), _Body(func->getBody()), _PM(func->getBody()) {
-    for (unsigned i = 0; i < func->getNumParams(); ++i) {
-      _Params.push_back(func->getParamDecl(i));
-      _Position[_Params.back()] = i;
-      if (_Params.back()->getType()->isAnyPointerType()) _Pointers[_Params.back()] = i;
-    }
+  Analyzer(const clang::FunctionDecl *func, clang::ASTContext &C) : _C(C), _PM(func->getBody()) {
+    for (unsigned i = 0; i < func->getNumParams(); ++i)
+      _Position[func->getParamDecl(i)] = i;
   }
 
   bool TraverseUnaryExprOrTypeTraitExpr(clang::UnaryExprOrTypeTraitExpr *,
@@ -84,37 +107,28 @@ public:
 
   bool VisitCallExpr(clang::CallExpr *E) {
     const clang::FunctionDecl *callee = E->getDirectCallee();
-    if (callee && isLibraryCallee(callee)) passedToExternal(E->arguments(), E);
+    if (callee && isLibraryCallee(callee)) libraryCall(E, callee);
     return true;
   }
 
   bool VisitDeclRefExpr(clang::DeclRefExpr *E) {
-    const auto *var = llvm::dyn_cast<clang::VarDecl>(E->getDecl());
-    if (!var) return true;
-    const clang::Stmt *use = E;
-    const clang::Stmt *parent = climb(use);
-    if (auto ptr = _Pointers.find(var->getCanonicalDecl()); ptr != _Pointers.end()) {
-      checkEscape(ptr->second, use, parent);
+    auto [use, parent] = climb(E);
+    if (std::optional<unsigned> pointer = pointerParam(E->getDecl())) {
+      checkEscape(*pointer, use, parent);
       return true;
     }
-    const auto *parm = llvm::dyn_cast<clang::ParmVarDecl>(var);
-    auto pos = parm ? _Position.find(parm) : _Position.end();
-    if (pos == _Position.end() || !isIntParam(parm)) return true;
-    bool decrement = false;
-    if (isModification(use, parent, decrement) && !decrement) _Raised.insert(parm);
-    if (reachesPointerAccess(E)) usage.reaching.insert(pos->second);
+    std::optional<unsigned> integer = intParam(E->getDecl());
+    if (!integer) return true;
+    if (writeOf(use, parent) == Write::Raises) _Raised.insert(*integer);
+    if (reachesPointerAccess(E)) usage.reaching.insert(*integer);
     return true;
   }
 
   IndexUsage finish() {
-    for (auto link = usage.links.begin(); link != usage.links.end();) {
-      if (!_Raised.count(_Params[link->first])) {
-        ++link;
-        continue;
-      }
+    for (unsigned integer : _Raised) {
+      if (!usage.links.erase(integer)) continue;
       usage.conclusive = false; // its indices no longer bound it, but it still reaches them
-      usage.reaching.insert(link->first);
-      link = usage.links.erase(link);
+      usage.reaching.insert(integer);
     }
     return usage;
   }
@@ -124,50 +138,60 @@ public:
 private:
   /// Records an access into @p base at @p index (null for element 0) at @p site.
   void access(const clang::Expr *base, const clang::Expr *index, const clang::Stmt *site) {
-    std::optional<Target> target = resolve(base);
+    std::optional<IndexTarget> target = resolve(base);
     std::optional<Term> max = index ? upper(index, site) : Term{};
     if (!max) {
-      if ((target && target->pointer) || mentionsIntParam(index)) inconclusive();
+      if ((target && target->pointer) ||
+          mentions(index, [&](const clang::ValueDecl *d) { return intParam(d).has_value(); }))
+        inconclusive();
       return;
     }
     if (!target) {
       if (max->param) inconclusive(); // an integer indexes storage of unknown size
       return;
     }
-    if (max->param) link(*target, max->param, max->offset);
-    if (!target->pointer) return;
-    if (!max->param && max->offset < 0) return inconclusive();
-    if (max->offset >= 0) need(*target->pointer, static_cast<uint64_t>(max->offset) + 1);
+    record(*target, *max);
   }
 
-  /// Links every integer bounding one of @p args to each buffer among them: a length reaches index
-  /// length - 1.
-  template <typename Args> void passedToExternal(const Args &args, const clang::Stmt *site) {
-    for (const clang::Expr *buffer : args) {
-      std::optional<Target> target = resolve(buffer);
-      if (!target) continue;
-      for (const clang::Expr *arg : args) {
-        std::optional<Term> length = arg == buffer ? std::nullopt : upper(arg, site);
-        if (length && length->param) link(*target, length->param, length->offset - 1);
+  /// Records an index reaching @p max into @p target: a link for its integer param, and the
+  /// elements a pointer param must hold.
+  void record(const IndexTarget &target, const Term &max) {
+    if (max.param) usage.links[*max.param].insert({target, max.offset});
+    if (!target.pointer) return;
+    if (!max.param && max.offset < 0) return inconclusive();
+    if (max.offset < 0) return;
+    uint64_t &have = usage.minElems[*target.pointer];
+    have = std::max(have, static_cast<uint64_t>(max.offset) + 1);
+  }
+
+  /// Bounds every buffer @p callee's prototype names by each integer param in a @c size_t
+  /// argument: a length reaches index length - 1.
+  void libraryCall(const clang::CallExpr *call, const clang::FunctionDecl *callee) {
+    unsigned typed = std::min(call->getNumArgs(), callee->getNumParams());
+    for (unsigned b = 0; b < typed; ++b) {
+      const clang::Expr *buffer = call->getArg(b);
+      std::optional<IndexTarget> target = resolve(buffer);
+      if (!target || llvm::isa<clang::StringLiteral>(stripped(buffer)))
+        continue; // string functions stop at a literal's terminator, not at a length
+      for (unsigned k = 0; k < typed; ++k) {
+        if (!_C.hasSameUnqualifiedType(callee->getParamDecl(k)->getType(), _C.getSizeType()))
+          continue;
+        std::optional<Term> length = upper(call->getArg(k), call);
+        if (length && length->param) record(*target, {length->param, length->offset - 1});
       }
     }
   }
 
   /// What @p base indexes: a pointer param, a constant-size array (local, global or field), or
   /// neither.
-  std::optional<Target> resolve(const clang::Expr *base) const {
+  std::optional<IndexTarget> resolve(const clang::Expr *base) const {
     base = stripped(base);
     if (const auto *ref = llvm::dyn_cast<clang::DeclRefExpr>(base))
-      if (const auto *var = llvm::dyn_cast<clang::VarDecl>(ref->getDecl()))
-        if (auto ptr = _Pointers.find(var->getCanonicalDecl()); ptr != _Pointers.end())
-          return Target{ptr->second};
+      if (std::optional<unsigned> pointer = pointerParam(ref->getDecl()))
+        return IndexTarget{pointer};
     const clang::ConstantArrayType *array = _C.getAsConstantArrayType(base->getType());
     if (!array || array->getSize().isZero()) return std::nullopt;
-    return Target{std::nullopt, array->getSize().getZExtValue()};
-  }
-
-  void link(const Target &target, const clang::ParmVarDecl *index, int64_t offset) {
-    usage.links[_Position.at(index)].insert({target.pointer, target.elems, offset});
+    return IndexTarget{std::nullopt, array->getSize().getZExtValue()};
   }
 
   /// Marks the analysis inconclusive unless @p use of pointer param @p pointer is one the access
@@ -186,30 +210,14 @@ private:
       if (binary->getOpcode() == clang::BO_Sub &&
           stripped(binary->getRHS())->getType()->isAnyPointerType())
         return; // pointer difference
-      const clang::Stmt *sum = binary;
-      const auto *deref = llvm::dyn_cast_or_null<clang::UnaryOperator>(climb(sum));
+      const auto *deref = llvm::dyn_cast_or_null<clang::UnaryOperator>(climb(binary).second);
       if (binary->getOpcode() != clang::BO_Add || !deref || deref->getOpcode() != clang::UO_Deref)
         inconclusive();
       return;
     }
-    if (const auto *cond = llvm::dyn_cast<clang::ConditionalOperator>(parent)) {
-      if (cond->getCond() != use) inconclusive();
-      return;
-    }
-    if (const auto *branch = llvm::dyn_cast<clang::IfStmt>(parent)) {
-      if (branch->getCond() != use) inconclusive();
-      return;
-    }
-    if (const auto *loop = llvm::dyn_cast<clang::WhileStmt>(parent)) {
-      if (loop->getCond() != use) inconclusive();
-      return;
-    }
-    if (const auto *loop = llvm::dyn_cast<clang::DoStmt>(parent)) {
-      if (loop->getCond() != use) inconclusive();
-      return;
-    }
-    if (const auto *loop = llvm::dyn_cast<clang::ForStmt>(parent)) {
-      if (loop->getCond() != use) inconclusive();
+    if (llvm::isa<clang::IfStmt, clang::WhileStmt, clang::DoStmt, clang::ForStmt,
+                  clang::ConditionalOperator>(parent)) {
+      if (condOf(parent) != use) inconclusive();
       return;
     }
     if (const auto *cast = llvm::dyn_cast<clang::CStyleCastExpr>(parent)) {
@@ -237,11 +245,9 @@ private:
     E = stripped(E);
     if (!E || _Depth > kMaxDepth) return std::nullopt;
     DepthGuard guard(_Depth);
-    if (std::optional<int64_t> value = constant(E)) return Term{nullptr, *value};
+    if (std::optional<int64_t> value = constant(E)) return Term{std::nullopt, *value};
     if (const auto *ref = llvm::dyn_cast<clang::DeclRefExpr>(E)) {
-      if (const auto *parm = llvm::dyn_cast<clang::ParmVarDecl>(ref->getDecl()))
-        return _Position.count(parm) && isIntParam(parm) ? std::optional<Term>(Term{parm, 0})
-                                                         : std::nullopt;
+      if (std::optional<unsigned> integer = intParam(ref->getDecl())) return Term{integer, 0};
       const auto *var = llvm::dyn_cast<clang::VarDecl>(ref->getDecl());
       if (!var || !var->isLocalVarDecl()) return std::nullopt;
       return inductionBound(var, site);
@@ -252,7 +258,7 @@ private:
       return plus(upper(binary->getLHS(), site), upper(binary->getRHS(), site));
     if (binary->getOpcode() == clang::BO_Sub)
       if (std::optional<int64_t> by = constant(binary->getRHS()))
-        return plus(upper(binary->getLHS(), site), Term{nullptr, -*by});
+        return plus(upper(binary->getLHS(), site), Term{std::nullopt, -*by});
     return std::nullopt;
   }
 
@@ -276,26 +282,23 @@ private:
       starts = decl->isSingleDecl() && decl->getSingleDecl() == var;
     else if (const auto *assign = llvm::dyn_cast_or_null<clang::BinaryOperator>(loop->getInit()))
       starts = assign->getOpcode() == clang::BO_Assign && refersTo(assign->getLHS(), var);
-    if (!starts || !raises(loop->getInc(), var) || writesOutsideStep(loop, var))
-      return std::nullopt;
-
-    std::optional<Term> limit;
-    forEachConjunct(loop->getCond(), [&](const clang::Expr *conjunct) {
-      if (!limit) limit = conditionBound(conjunct, var);
-    });
-    return limit;
+    std::optional<int64_t> by = step(loop->getInc(), var);
+    if (!starts || !by || writesOutsideStep(loop, var)) return std::nullopt;
+    return conditionBound(loop->getCond(), var, *by == 1);
   }
 
-  /// True if @p inc raises @p var by a positive constant.
-  bool raises(const clang::Expr *inc, const clang::VarDecl *var) const {
+  /// The positive constant @p inc raises @p var by, if it does.
+  std::optional<int64_t> step(const clang::Expr *inc, const clang::VarDecl *var) const {
     inc = stripped(inc);
-    if (const auto *unary = llvm::dyn_cast_or_null<clang::UnaryOperator>(inc))
-      return unary->isIncrementOp() && refersTo(unary->getSubExpr(), var);
+    if (const auto *unary = llvm::dyn_cast_or_null<clang::UnaryOperator>(inc)) {
+      if (!unary->isIncrementOp() || !refersTo(unary->getSubExpr(), var)) return std::nullopt;
+      return 1;
+    }
     const auto *binary = llvm::dyn_cast_or_null<clang::CompoundAssignOperator>(inc);
     if (!binary || binary->getOpcode() != clang::BO_AddAssign || !refersTo(binary->getLHS(), var))
-      return false;
+      return std::nullopt;
     std::optional<int64_t> by = constant(binary->getRHS());
-    return by && *by > 0;
+    return by && *by > 0 ? by : std::nullopt;
   }
 
   /// True if @p var is written or has its address taken anywhere in @p loop but its step.
@@ -307,24 +310,27 @@ private:
       bool found = false;
       bool VisitDeclRefExpr(clang::DeclRefExpr *E) {
         if (E->getDecl() != var) return true;
-        const clang::Stmt *use = E;
-        const clang::Stmt *parent = self.climb(use);
-        bool decrement = false;
-        if (parent != inc && isModification(use, parent, decrement)) found = true;
+        auto [use, parent] = self.climb(E);
+        found = parent != inc && writeOf(use, parent) != Write::None;
         return !found;
       }
-    } finder{{}, *this, var, loop->getInc() ? stripped(loop->getInc()) : nullptr};
+    } finder{{}, *this, var, stripped(loop->getInc())};
     finder.TraverseStmt(const_cast<clang::Stmt *>(loop->getBody()));
     if (loop->getCond()) finder.TraverseStmt(const_cast<clang::Expr *>(loop->getCond()));
     return finder.found;
   }
 
-  /// The largest value @p var takes while @p cond holds: @c var compared against a bound with
-  /// @c <, @c <= or @c !=, either side.
-  std::optional<Term> conditionBound(const clang::Expr *cond, const clang::VarDecl *var) const {
-    const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(cond);
+  /// The largest value @p var takes while @p cond holds: the first @c && conjunct comparing @c var
+  /// against a bound with @c <, @c <= or, when @p unitStep (a larger step can skip it), @c !=.
+  std::optional<Term> conditionBound(const clang::Expr *cond, const clang::VarDecl *var,
+                                     bool unitStep) const {
+    const auto *binary = llvm::dyn_cast_or_null<clang::BinaryOperator>(stripped(cond));
     if (!binary) return std::nullopt;
     clang::BinaryOperatorKind op = binary->getOpcode();
+    if (op == clang::BO_LAnd) {
+      if (std::optional<Term> bound = conditionBound(binary->getLHS(), var, unitStep)) return bound;
+      return conditionBound(binary->getRHS(), var, unitStep);
+    }
     const clang::Expr *limit = nullptr;
     if (refersTo(binary->getLHS(), var)) {
       limit = binary->getRHS();
@@ -332,30 +338,20 @@ private:
       limit = binary->getLHS();
       op = clang::BinaryOperator::reverseComparisonOp(op);
     }
-    if (!limit) return std::nullopt;
-    std::optional<Term> bound = upper(limit, cond);
-    if (!bound) return std::nullopt;
-    if (op == clang::BO_LT || op == clang::BO_NE) bound->offset -= 1;
-    else if (op != clang::BO_LE)
+    if (!limit || (op != clang::BO_LT && op != clang::BO_LE && (op != clang::BO_NE || !unitStep)))
       return std::nullopt;
+    std::optional<Term> bound = upper(limit, binary);
+    if (bound && op != clang::BO_LE) bound->offset -= 1;
     return bound;
   }
 
-  template <typename Fn> static void forEachConjunct(const clang::Expr *E, Fn fn) {
-    E = stripped(E);
-    if (!E) return;
-    if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(E);
-        binary && binary->getOpcode() == clang::BO_LAnd) {
-      forEachConjunct(binary->getLHS(), fn);
-      forEachConjunct(binary->getRHS(), fn);
-      return;
-    }
-    fn(E);
-  }
-
-  /// True if @p use sits in an index, a pointer offset or an external call's arguments alongside a
+  /// True if @p use sits in an index, a pointer offset or a library call's arguments alongside a
   /// pointer or array, or in the condition of a loop whose body uses one.
   bool reachesPointerAccess(const clang::Stmt *use) const {
+    auto isPointer = [](const clang::ValueDecl *d) {
+      const auto *var = llvm::dyn_cast<clang::VarDecl>(d);
+      return var && (var->getType()->isAnyPointerType() || var->getType()->isArrayType());
+    };
     for (const clang::Stmt *child = use, *up = _PM.getParent(use); up;
          child = up, up = _PM.getParent(up)) {
       if (const auto *subscript = llvm::dyn_cast<clang::ArraySubscriptExpr>(up))
@@ -366,40 +362,32 @@ private:
       if (const auto *call = llvm::dyn_cast<clang::CallExpr>(up)) {
         const clang::FunctionDecl *callee = call->getDirectCallee();
         if (callee && !isLibraryCallee(callee)) return false; // an in-file call, havocked away
-      }
-      if (llvm::isa<clang::CallExpr>(up))
-        return std::any_of(up->child_begin(), up->child_end(), [&](const clang::Stmt *arg) {
-          return arg != child && mentionsPointer(arg);
+        return std::any_of(call->arg_begin(), call->arg_end(), [&](const clang::Expr *arg) {
+          return arg != child && mentions(arg, isPointer);
         });
-      if (const auto *loop = llvm::dyn_cast<clang::WhileStmt>(up))
-        return loop->getCond() == child && mentionsPointer(loop->getBody());
-      if (const auto *loop = llvm::dyn_cast<clang::DoStmt>(up))
-        return loop->getCond() == child && mentionsPointer(loop->getBody());
-      if (const auto *loop = llvm::dyn_cast<clang::ForStmt>(up))
-        return loop->getCond() == child && mentionsPointer(loop->getBody());
+      }
+      if (const clang::Stmt *body = loopBody(up))
+        return condOf(up) == child && mentions(body, isPointer);
       if (!llvm::isa<clang::Expr>(up)) return false;
     }
     return false;
   }
 
-  /// True if @p E names a pointer or array variable anywhere inside it.
-  bool mentionsPointer(const clang::Stmt *E) const {
-    if (!E) return false;
-    if (const auto *ref = llvm::dyn_cast<clang::DeclRefExpr>(E))
-      if (const auto *var = llvm::dyn_cast<clang::VarDecl>(ref->getDecl()))
-        return var->getType()->isAnyPointerType() || var->getType()->isArrayType();
-    return std::any_of(E->child_begin(), E->child_end(),
-                       [&](const clang::Stmt *child) { return mentionsPointer(child); });
+  std::optional<unsigned> position(const clang::ValueDecl *decl) const {
+    const auto *parm = llvm::dyn_cast_or_null<clang::ParmVarDecl>(decl);
+    auto it = parm ? _Position.find(parm) : _Position.end();
+    if (it == _Position.end()) return std::nullopt;
+    return it->second;
   }
 
-  /// True if @p E names an integer param anywhere inside it.
-  bool mentionsIntParam(const clang::Stmt *E) const {
-    if (!E) return false;
-    if (const auto *ref = llvm::dyn_cast<clang::DeclRefExpr>(E))
-      if (const auto *parm = llvm::dyn_cast<clang::ParmVarDecl>(ref->getDecl()))
-        return _Position.count(parm) && isIntParam(parm);
-    return std::any_of(E->child_begin(), E->child_end(),
-                       [&](const clang::Stmt *child) { return mentionsIntParam(child); });
+  std::optional<unsigned> pointerParam(const clang::ValueDecl *decl) const {
+    std::optional<unsigned> pos = position(decl);
+    return pos && decl->getType()->isAnyPointerType() ? pos : std::nullopt;
+  }
+
+  std::optional<unsigned> intParam(const clang::ValueDecl *decl) const {
+    std::optional<unsigned> pos = position(decl);
+    return pos && isIndexInteger(decl->getType()) ? pos : std::nullopt;
   }
 
   /// The value of @p E when it is a constant expression.
@@ -416,40 +404,19 @@ private:
     return Term{a->param ? a->param : b->param, a->offset + b->offset};
   }
 
-  /// Advances @p use past parens and implicit casts; returns its parent, or null at the root.
-  const clang::Stmt *climb(const clang::Stmt *&use) const {
+  /// @p use's parent past parens and implicit casts, and the outermost of those (the new use).
+  std::pair<const clang::Stmt *, const clang::Stmt *> climb(const clang::Stmt *use) const {
     const clang::Stmt *parent = _PM.getParent(use);
-    while (parent &&
-           (llvm::isa<clang::ParenExpr>(parent) || llvm::isa<clang::ImplicitCastExpr>(parent))) {
+    while (parent && llvm::isa<clang::ParenExpr, clang::ImplicitCastExpr>(parent)) {
       use = parent;
       parent = _PM.getParent(parent);
     }
-    return parent;
-  }
-
-  /// True if @p parent writes through or takes the address of @p use; @p decrement set when it
-  /// only ever lowers the value.
-  static bool isModification(const clang::Stmt *use, const clang::Stmt *parent, bool &decrement) {
-    if (const auto *unary = llvm::dyn_cast_or_null<clang::UnaryOperator>(parent)) {
-      decrement = unary->isDecrementOp();
-      return unary->isIncrementDecrementOp() || unary->getOpcode() == clang::UO_AddrOf;
-    }
-    if (const auto *binary = llvm::dyn_cast_or_null<clang::BinaryOperator>(parent)) {
-      if (!binary->isAssignmentOp() || binary->getLHS() != use) return false;
-      decrement = binary->getOpcode() == clang::BO_SubAssign;
-      return true;
-    }
-    return false;
+    return {use, parent};
   }
 
   void inconclusive() { usage.conclusive = false; }
 
-  void need(unsigned pointer, uint64_t elems) {
-    uint64_t &have = usage.minElems[pointer];
-    if (elems > have) have = elems;
-  }
-
-  /// Bounds recursion through chains of locals defined from one another.
+  /// Breaks cycles through a loop limit that names a loop variable (`i < i + 1`).
   struct DepthGuard {
     unsigned &depth;
     explicit DepthGuard(unsigned &d) : depth(d) { ++depth; }
@@ -458,23 +425,18 @@ private:
   static constexpr unsigned kMaxDepth = 64;
 
   clang::ASTContext &_C;
-  clang::Stmt *_Body;
   clang::ParentMap _PM;
   mutable unsigned _Depth = 0;
-  std::vector<const clang::ParmVarDecl *> _Params;
   std::map<const clang::ParmVarDecl *, unsigned> _Position;
-  std::map<const clang::VarDecl *, unsigned> _Pointers; ///< Pointer params.
-  std::set<const clang::ParmVarDecl *> _Raised;         ///< Integer params increased or reassigned.
+  std::set<unsigned> _Raised; ///< Integer params increased or reassigned.
 };
 
 } // namespace
 
-IndexUsageAnalyzer::IndexUsageAnalyzer(clang::ASTContext &context) : _Context(context) {}
-
-IndexUsage IndexUsageAnalyzer::analyze(const clang::FunctionDecl *func) const {
+IndexUsage analyzeIndexUsage(const clang::FunctionDecl *func, clang::ASTContext &context) {
   clang::Stmt *body = func->getBody();
   if (!body) return {};
-  Analyzer analyzer(func, _Context);
+  Analyzer analyzer(func, context);
   analyzer.TraverseStmt(body);
   return analyzer.finish();
 }
