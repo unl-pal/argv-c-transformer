@@ -99,90 +99,22 @@ uses, so a pointer-param function survives filtering exactly when the harness ca
 
 ### Index Usage
 
-Storage size and integer clamping are both driven by how the body accesses memory
-(`analyzeIndexUsage`, `src/transform/IndexUsage.cpp`). The analysis starts from the
-accesses, not the parameters: every `x[i]`, `*(x + i)`, `*x` and `x->f`, and every
-buffer a library call's prototype names (`memcpy(x, q, n)`). For each, it asks two questions:
+Storage sizes and integer clamps come from how the function body indexes memory, not
+from parameter types or names. Each clamp is a caller assumption (see above).
 
-- **What does `x` index?** A pointer parameter, whose storage the harness sizes; a
-  constant-size array, whose length is in its type (a local `buf[16]`, a global, a field
-  such as `r->vals`, either dimension of `int g[2][5]`); or neither (a local or global
-  pointer, a pointer field), whose size is unknown.
-- **What is the largest value of `i`?** A constant, or one integer parameter plus a
-  constant, through `+` and `-` a constant. `#define` constants need nothing special,
-  since they are literals by the time an AST exists. The only local that has a bound is
-  the variable of an up-counting `for` loop that initialises it and writes it nowhere but
-  its step: the limit in its condition (`i < n` gives `n - 1`, `i <= n` gives `n`). A
-  library call's `size_t` argument is a length, so it reaches index `n - 1` in each
-  buffer the call takes, except a string literal, which string functions read only up
-  to its terminator. Other integer arguments (`memset`'s fill byte, a printed value)
-  bound nothing.
-
-Only the two ends are tied to parameters, because `main` is the only place the harness
-acts: it sizes only pointer parameters' storage, and chooses only integer parameters'
-values. A constant index into a pointer parameter is evidence of its size. An integer
-parameter in an index is *linked* to what it indexes, with an offset, whether that is a
-pointer parameter or a constant-size array. Calls to in-file functions are havocked
-away, so passing a pointer to one is not a use. `sizeof` operands are not evaluated and
-are skipped.
-
-A separate escape check follows every use of a pointer parameter, and marks the analysis
-inconclusive for any use other than the accesses above, a comparison, a test, or a direct
-call. That check is what lets constant evidence set an exact size: the indices the body
-names are all it reads only if the pointer goes nowhere else.
-
-- **Sizing.** Constant evidence sizes `p`'s storage exactly when everything about `p` is
-  understood: the analysis is conclusive, no integer bounds `p`, and no library call
-  receives it (a library call may read past the indices the body names). Otherwise
-  evidence only grows storage past the shape's default, never shrinks it. A declared
-  `T[N]` is only ever grown. A `CString` gets one byte more than its largest index,
-  because `__havoc_cstring_fill` terminates the last byte. Nothing caps the size: a
-  constant index states what any real caller must provide, and a smaller buffer would
-  plant an out-of-bounds access the input never had.
-- **Clamping.** Each linked integer is bounded so its largest index stays inside what it
-  indexes: `if (n < 0 || n >= K - offset) abort();` (the signedness check dropped for
-  unsigned types), one condition per link. `K` is a pointer parameter's storage count,
-  or a constant-size array's length (`clampFixedArrays`, default on), with or without a
-  pointer parameter beside it. This holds whether or not the analysis is conclusive: a
-  link is positive evidence, and uses the analysis could not follow don't undo it. A
-  link with no room (`buf[n + 10]` into `char buf[4]`) is dropped rather than clamped,
-  since every value overflows and a clamp would make the call unreachable. In a
-  conclusive function, integers that index nothing are left as raw nondet values.
-- **Inconclusive fallback.** When a pointer parameter escapes (assigned, stepped with
-  `p++`, returned, cast, a ternary branch, an indirect call), an index has no
-  recognisable bound and is into a pointer parameter or names an integer parameter (a
-  `while` counter, `p[i * 2]`), an integer parameter indexes storage of unknown size
-  (`cursor[n]`), or a bounding integer is raised or reassigned (which also drops its
-  links), the unlinked integers might still index something. The `clampUnlinked`
-  setting picks which of them are clamped to `K`, the fewest elements in any pointer
-  parameter's storage (`N` for `T[N]` or an evidence size, else `__HAVOC_ARRAY_ELEMS`; a
-  mix emits `(N < __HAVOC_ARRAY_ELEMS ? N : __HAVOC_ARRAY_ELEMS)` so the macro stays
-  retunable):
-  - `reaching` (default): integers written in an index, a pointer offset or an external
-    call alongside a pointer, or in the condition of a loop whose body uses one
-    (`while (n-- > 0) s += *p++;`). A raised linked integer is always reaching.
-  - `all`: every integer, which never plants an out-of-bounds access the harness
-    invented but clamps flags and counts that index nothing.
-  - `none`: only linked integers, faithful to the function's own contract but open to
-    out-of-bounds false alarms from an index the analysis couldn't follow.
-
-  Measured over 228 repositories (21,488 harnessed functions with a pointer and an
-  integer parameter) before constant-size arrays were linked, so approximate, the
-  analysis is conclusive for 48%. In the inconclusive half, 7% of
-  integers are linked, 16% reach an access without a link, and 77% appear in no index
-  expression at all, which is what `all` over-constrains.
-
-Possible improvements, in rough order of payoff:
-
-- **Byte-view casts** (`(unsigned char *)p`) are the largest remaining inconclusive
-  cause (24% of inconclusive functions). Following one means rescaling every index by
-  the element-size ratio, and storage is sized in the pointer's own element type, so it
-  is left inconclusive for now.
-- **Indirect reach.** `reaching` only sees an integer written directly in the access
-  (or loop condition); `int len = n; p[len * 2]` is not reaching.
-- **Storage of unknown size.** A havocked return's storage has a known count, so an
-  index into it could link too. Record fields at depth >= 1 (`b->data[i]` bounded by
-  `b->len`) would need the bound placed on a field after the fill.
+- **Constant indices size storage.** `p[99]` gives `p` 100 elements, since any real
+  caller must supply that much. The size is exact only when every use of `p` is
+  understood; otherwise evidence only grows the default.
+- **An integer is clamped against what it indexes**: a pointer parameter's storage, or a
+  constant-size array's length (`clampFixedArrays`). Only a library call's `size_t`
+  arguments count as lengths. An index no value fits (`buf[n + 10]` into `char buf[4]`)
+  is left unclamped, so the overflow stays visible.
+- **Integers that index nothing stay unclamped.** When the body can't be followed,
+  `clampUnlinked` picks which other integers get the smallest-storage clamp: `reaching`
+  (default; those used near an access), `all`, or `none`. `all` over-constrains: across
+  228 repositories, 77% of integers in such functions appear in no index.
+- Byte-view casts (`(unsigned char *)p`) are the largest cause of an unfollowable body,
+  and are not handled.
 
 ### Pointer Shapes
 
