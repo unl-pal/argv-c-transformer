@@ -140,8 +140,8 @@ void sizeFromIndices(std::vector<PointerPlan> &plans, const IndexUsage &usage,
                      const HavocBounds &havoc) {
   std::set<unsigned> linked;
   for (const auto &[integer, links] : usage.links)
-    for (const IndexLink &link : links)
-      if (link.target.pointer) linked.insert(*link.target.pointer);
+    for (const auto &[target, offset] : links)
+      if (target.pointer) linked.insert(*target.pointer);
   for (auto [pos, need] : usage.minElems) {
     PointerPlan &plan = plans[pos];
     if (!plan.viable || plan.shape == PointerShape::Opaque) continue;
@@ -160,7 +160,7 @@ void sizeFromIndices(std::vector<PointerPlan> &plans, const IndexUsage &usage,
  * macro, so the benchmark can still be retuned. A link with no room left is
  * dropped: every value overflows, and a clamp would hide that.
  */
-std::vector<std::string> linkLimits(const std::set<IndexLink> &links,
+std::vector<std::string> linkLimits(const std::map<IndexTarget, int64_t> &links,
                                     const std::vector<PointerPlan> &plans,
                                     const HavocBounds &havoc) {
   std::optional<int64_t> tightest;

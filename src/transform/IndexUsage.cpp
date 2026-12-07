@@ -156,7 +156,10 @@ private:
   /// Records an index reaching @p max into @p target: a link for its integer param, and the
   /// elements a pointer param must hold.
   void record(const IndexTarget &target, const Term &max) {
-    if (max.param) usage.links[*max.param].insert({target, max.offset});
+    if (max.param) {
+      auto [link, fresh] = usage.links[*max.param].try_emplace(target, max.offset);
+      if (!fresh) link->second = std::max(link->second, max.offset);
+    }
     if (!target.pointer) return;
     if (!max.param && max.offset < 0) return inconclusive();
     if (max.offset < 0) return;
