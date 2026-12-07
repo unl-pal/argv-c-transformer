@@ -123,6 +123,13 @@ int strided(int *a, int n) {
   return s;
 }
 
+// Two links on the same macro keep only the tighter limit.
+int twice(int *a, int n) {
+  int s = a[n + 1];
+  for (int i = 0; i < n; i++) s += a[i];
+  return s;
+}
+
 int main(void) {
   {
     int __h0[64];
@@ -294,6 +301,14 @@ int main(void) {
     int __h46 = __VERIFIER_nondet_int();
     if (__h46 < 0 || __h46 >= __HAVOC_ARRAY_ELEMS) abort();
     strided(__h45, __h46);
+  }
+  {
+    int __h47[__HAVOC_ARRAY_ELEMS];
+    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
+      __h47[__i0] = __VERIFIER_nondet_int();
+    int __h48 = __VERIFIER_nondet_int();
+    if (__h48 < 0 || __h48 >= (__HAVOC_ARRAY_ELEMS - 1)) abort();
+    twice(__h47, __h48);
   }
   if (0) reach_error();
   return 0;
