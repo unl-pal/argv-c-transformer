@@ -157,8 +157,8 @@ private:
   /// elements a pointer param must hold.
   void record(const IndexTarget &target, const Term &max) {
     if (max.param) {
-      auto [link, fresh] = usage.links[*max.param].try_emplace(target, max.offset);
-      if (!fresh) link->second = std::max(link->second, max.offset);
+      int64_t &largest = usage.links[*max.param].try_emplace(target, max.offset).first->second;
+      largest = std::max(largest, max.offset);
     }
     if (!target.pointer) return;
     if (!max.param && max.offset < 0) return inconclusive();
