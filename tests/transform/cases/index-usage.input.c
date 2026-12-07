@@ -115,3 +115,10 @@ int strided(int *a, int n) {
   for (int i = 0; i != n; i += 2) s += a[i];
   return s;
 }
+
+// Two links on the same macro keep only the tighter limit.
+int twice(int *a, int n) {
+  int s = a[n + 1];
+  for (int i = 0; i < n; i++) s += a[i];
+  return s;
+}

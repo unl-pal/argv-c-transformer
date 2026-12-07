@@ -156,15 +156,15 @@ void sizeFromIndices(std::vector<PointerPlan> &plans, const IndexUsage &usage,
 
 /**
  * @brief What an integer param must stay below for each index in @p links to
- * stay inside its target. Literal limits fold into the tightest; macro ones
- * stay separate so the benchmark can be retuned. A link with no room left is
+ * stay inside its target: the tightest literal limit, and the tightest per
+ * macro, so the benchmark can still be retuned. A link with no room left is
  * dropped: every value overflows, and a clamp would hide that.
  */
 std::vector<std::string> linkLimits(const std::set<IndexLink> &links,
                                     const std::vector<PointerPlan> &plans,
                                     const HavocBounds &havoc) {
   std::optional<int64_t> tightest;
-  std::vector<std::string> limits;
+  std::vector<std::pair<std::string, int64_t>> macros; // macro -> largest offset
   for (const auto &[target, offset] : links) {
     if (!target.pointer && !havoc.clampFixedArrays) continue;
     ElementCount count = target.pointer ? storageElementCount(plans[*target.pointer], havoc)
@@ -175,12 +175,18 @@ std::vector<std::string> linkLimits(const std::set<IndexLink> &links,
       tightest = std::min(tightest.value_or(room), room);
       continue;
     }
-    std::string limit = offset == 0 ? count.macro
-                                    : "(" + count.macro + (offset > 0 ? " - " : " + ") +
-                                          std::to_string(offset > 0 ? offset : -offset) + ")";
-    if (std::find(limits.begin(), limits.end(), limit) == limits.end()) limits.push_back(limit);
+    auto seen = std::find_if(macros.begin(), macros.end(),
+                             [&](const auto &macro) { return macro.first == count.macro; });
+    if (seen == macros.end()) macros.emplace_back(count.macro, offset);
+    else
+      seen->second = std::max(seen->second, offset);
   }
-  if (tightest) limits.insert(limits.begin(), std::to_string(*tightest));
+  std::vector<std::string> limits;
+  if (tightest) limits.push_back(std::to_string(*tightest));
+  for (const auto &[macro, offset] : macros)
+    limits.push_back(offset == 0 ? macro
+                                 : "(" + macro + (offset > 0 ? " - " : " + ") +
+                                       std::to_string(offset > 0 ? offset : -offset) + ")");
   return limits;
 }
 
