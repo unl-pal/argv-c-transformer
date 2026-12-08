@@ -107,19 +107,28 @@ void MainGenConsumer::HandleTranslationUnit(clang::ASTContext &Context) {
 namespace {
 
 /**
- * @brief Grows each pointer param's storage to the constant indices in @p usage;
- * never below the shape's default, since other accesses may go unseen.
+ * @brief Grows each pointer param's storage to the constant indices in @p usage,
+ * never below the shape's default, since other accesses may go unseen. Under a
+ * macro the size is a floor, so retuning never shrinks storage below an index
+ * the body names.
  */
 void sizeFromIndices(std::vector<PointerPlan> &plans, const IndexUsage &usage,
                      const clang::FunctionDecl *func, const HavocBounds &havoc) {
   for (auto [pos, need] : usage.minElems) {
     PointerPlan &plan = plans[pos];
     if (!plan.viable) continue;
+    bool indexed = need > 1; // element 0 is in any storage
     if (plan.shape == PointerShape::Opaque) // byte storage
       need *= elementBytes(func->getParamDecl(pos)->getType(), func->getASTContext());
     if (plan.shape == PointerShape::CString)
       need += 1; // the fill terminates the last byte, so keep the indexed ones nondet
-    if (need > storageElementCount(plan, havoc).value) plan.elems = need;
+    ElementCount fallback = storageElementCount(plan, havoc);
+    if (fallback.macro.empty()) {
+      if (need > fallback.value) plan.elems = need;
+    } else if (indexed) {
+      plan.elems = need;
+      plan.elemsIsFloor = true;
+    }
   }
 }
 

@@ -456,7 +456,7 @@ PointerStorage renderPointerStorage(const PointerPlan &plan, const std::string &
 }
 
 std::optional<uint64_t> fixedElementCount(const PointerPlan &plan) {
-  if (plan.elems) return plan.elems;
+  if (plan.elems && !plan.elemsIsFloor) return plan.elems;
   if (plan.shape != PointerShape::Array) return std::nullopt;
   return llvm::cast<clang::ConstantArrayType>(plan.type->getAsArrayTypeUnsafe())
       ->getSize()
@@ -465,12 +465,19 @@ std::optional<uint64_t> fixedElementCount(const PointerPlan &plan) {
 
 ElementCount storageElementCount(const PointerPlan &plan, const HavocBounds &havoc) {
   if (std::optional<uint64_t> fixed = fixedElementCount(plan)) return {*fixed, ""};
+  ElementCount count;
   switch (plan.shape) {
   case PointerShape::CString:
-    return {static_cast<uint64_t>(havoc.strMax), "__HAVOC_STR_MAX"};
+    count = {static_cast<uint64_t>(havoc.strMax), "__HAVOC_STR_MAX"};
+    break;
   case PointerShape::Opaque:
-    return {static_cast<uint64_t>(havoc.blockMax), "__HAVOC_BLOCK_MAX"};
+    count = {static_cast<uint64_t>(havoc.blockMax), "__HAVOC_BLOCK_MAX"};
+    break;
   default:
-    return {static_cast<uint64_t>(havoc.arrayElems), "__HAVOC_ARRAY_ELEMS"};
+    count = {static_cast<uint64_t>(havoc.arrayElems), "__HAVOC_ARRAY_ELEMS"};
   }
+  if (!plan.elems) return count;
+  std::string n = std::to_string(*plan.elems);
+  return {std::max(*plan.elems, count.value),
+          "(" + n + " > " + count.macro + " ? " + n + " : " + count.macro + ")"};
 }

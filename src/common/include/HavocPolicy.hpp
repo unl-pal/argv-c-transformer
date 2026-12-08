@@ -60,6 +60,7 @@ struct PointerPlan {
   bool viable = false;
   std::string fwdDecl;           ///< For an opaque pointee.
   std::optional<uint64_t> elems; ///< Element count to use instead of the shape's default.
+  bool elemsIsFloor = false;     ///< @c elems is a minimum; the shape's macro applies above it.
   std::vector<PointerPlan>
       fields; ///< Pointers inside each element, assigned after the nondet fill.
   /// Fills that, with @c fields, cover every element; nullopt to fill in bulk with @c
@@ -76,13 +77,13 @@ struct PointerPlan {
 PointerPlan planPointer(clang::QualType QT, const clang::SourceManager &mgr,
                         const HavocBounds &havoc);
 
-/// @p plan's top-level element count when it is a literal (@c elems or a declared @c T[N]).
+/// @p plan's top-level element count when it is a literal (exact @c elems or a declared @c T[N]).
 std::optional<uint64_t> fixedElementCount(const PointerPlan &plan);
 
 /// An element count under the configured bounds, spelled as @c macro when it is retunable.
 struct ElementCount {
   uint64_t value;
-  std::string macro; ///< Empty for a literal count.
+  std::string macro; ///< A macro, or the max of a floor and one; empty for a literal count.
 
   std::string spelling() const { return macro.empty() ? std::to_string(value) : macro; }
 };
