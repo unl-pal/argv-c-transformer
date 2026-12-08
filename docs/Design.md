@@ -111,9 +111,11 @@ from parameter types or names. Each clamp is a caller assumption (see above).
   constant-size array's length (`clampFixedArrays`). Only a library call's `size_t`
   arguments count as lengths. An index no value fits (`buf[n + 10]` into `char buf[4]`)
   is left unclamped, so the overflow stays visible.
-- **Integers that index nothing stay unclamped**, and so does a bounding integer or pointer
-  the body raises, steps or reassigns: its index no longer measures from the value `main`
-  chose.
+- **Integers that index nothing stay unclamped.**
+- **A constant raise shifts what it raises.** `n++; a[n]` clamps `n` one tighter, and
+  `p += 2; p[9]` needs 12 elements. The raises are summed regardless of where they sit, which
+  over-constrains an access that comes before one but never under-constrains it. A raise in a
+  loop, by a non-constant, or by reassignment drops the parameter's links instead.
 - **A file-scope integer nothing writes is a constant.** A benchmark is a closed program,
   so `static int SIZE = 16;` bounds an index exactly as `16` would.
 - Aliases (`T *q = p;`) and byte-view casts (`(unsigned char *)p`) are not followed, so

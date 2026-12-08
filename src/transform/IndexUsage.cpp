@@ -58,7 +58,7 @@ class Analyzer : public clang::RecursiveASTVisitor<Analyzer> {
 public:
   Analyzer(const clang::FunctionDecl *func, clang::ASTContext &C,
            const std::map<const clang::VarDecl *, int64_t> &fixed)
-      : _C(C), _Fixed(fixed), _Body(func->getBody()), _PM(_Body) {
+      : _C(C), _Fixed(fixed), _Body(func->getBody()), _PM(_Body), _HasLabel(containsLabel(_Body)) {
     for (unsigned i = 0; i < func->getNumParams(); ++i)
       _Position[func->getParamDecl(i)] = i;
   }
@@ -102,14 +102,28 @@ public:
     if (!pos) pos = pointerParam(E->getDecl());
     if (!pos) return true;
     auto [use, parent] = climb(E);
-    if (writeOf(use, parent) == Write::Raises) _Raised.insert(*pos);
+    if (writeOf(use, parent) != Write::Raises) return true;
+    std::optional<int64_t> by = raisedBy(parent, E->getDecl());
+    if (by && !inLoop(parent)) _Shift[*pos] += *by;
+    else
+      _Dropped.insert(*pos);
     return true;
   }
 
-  /// Drops the evidence of every raised param: an index into or by it no longer measures from the
-  /// value @c main chose.
+  /// Shifts every index into or by a param by the constants its raises add, summed: an access
+  /// before a raise is over-constrained, never under. Drops a param raised any other way.
   IndexUsage finish() {
-    for (unsigned pos : _Raised) {
+    for (auto [pos, by] : _Shift) {
+      if (_Dropped.count(pos)) continue;
+      if (auto from = usage.links.find(pos); from != usage.links.end())
+        for (auto &[target, offset] : from->second)
+          offset += by;
+      for (auto &[integer, targets] : usage.links)
+        for (auto &[target, offset] : targets)
+          if (target.pointer == pos) offset += by;
+      if (auto elems = usage.minElems.find(pos); elems != usage.minElems.end()) elems->second += by;
+    }
+    for (unsigned pos : _Dropped) {
       usage.links.erase(pos);
       usage.minElems.erase(pos);
       for (auto &[integer, targets] : usage.links)
@@ -169,6 +183,39 @@ private:
     const clang::ConstantArrayType *array = _C.getAsConstantArrayType(base->getType());
     if (!array || array->getSize().isZero()) return std::nullopt;
     return IndexTarget{std::nullopt, array->getSize().getZExtValue()};
+  }
+
+  /// The non-negative constant a raise of @p decl adds: @c ++, @c += C, or @c = decl + C.
+  std::optional<int64_t> raisedBy(const clang::Stmt *parent, const clang::ValueDecl *decl) const {
+    if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(parent))
+      return unary->isIncrementOp() ? std::optional<int64_t>(1) : std::nullopt;
+    const auto *assign = llvm::cast<clang::BinaryOperator>(parent);
+    const clang::Expr *added = nullptr;
+    if (assign->getOpcode() == clang::BO_AddAssign) {
+      added = assign->getRHS();
+    } else if (const auto *sum = llvm::dyn_cast<clang::BinaryOperator>(stripped(assign->getRHS()));
+               assign->getOpcode() == clang::BO_Assign && sum &&
+               sum->getOpcode() == clang::BO_Add) {
+      if (refersTo(sum->getLHS(), decl)) added = sum->getRHS();
+      else if (refersTo(sum->getRHS(), decl))
+        added = sum->getLHS();
+    }
+    std::optional<int64_t> by = added ? constant(added) : std::nullopt;
+    return by && *by >= 0 ? by : std::nullopt;
+  }
+
+  /// True if @p S can run more than once: inside a loop, or in a body a label makes re-enterable.
+  bool inLoop(const clang::Stmt *S) const {
+    if (_HasLabel) return true;
+    for (const clang::Stmt *up = _PM.getParent(S); up; up = _PM.getParent(up))
+      if (llvm::isa<clang::ForStmt, clang::WhileStmt, clang::DoStmt>(up)) return true;
+    return false;
+  }
+
+  static bool containsLabel(const clang::Stmt *S) {
+    if (!S) return false;
+    if (llvm::isa<clang::LabelStmt>(S)) return true;
+    return std::any_of(S->child_begin(), S->child_end(), containsLabel);
   }
 
   bool isLibraryCallee(const clang::FunctionDecl *callee) const {
@@ -488,7 +535,9 @@ private:
   mutable std::set<const clang::VarDecl *> _Evaluating;
   mutable unsigned _Depth = 0;
   std::map<const clang::ParmVarDecl *, unsigned> _Position;
-  std::set<unsigned> _Raised; ///< Params increased, stepped or reassigned.
+  bool _HasLabel;
+  std::map<unsigned, int64_t> _Shift; ///< Param -> the constants its raises add, summed.
+  std::set<unsigned> _Dropped;        ///< Params raised by anything but a constant, or in a loop.
 };
 
 /// Collects file-scope integers with a constant initializer that nothing in the TU writes.

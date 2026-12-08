@@ -31,15 +31,21 @@ void copy(char *dst, const char *src, unsigned long n) { memcpy(dst, src, n); }
 // Each integer is clamped against the pointer it indexes.
 int pair(int a[4], int *b, int i, int j) { return a[i] + b[j]; }
 
-// Raising a bounding integer drops its link, so it is left unclamped.
+// A constant raise shifts the link, so n stays one further below the storage size.
 int raised(int *a, int n) {
   n++;
   return a[n];
 }
 
-// Moving a pointer drops its links: a[n] no longer measures from the storage main passes.
+// Moving a pointer by a constant shifts every index into it.
 int moved(int *a, int n) {
   a += 2;
+  return a[n] + a[9];
+}
+
+// A raise in a loop has no constant total, so the link is dropped.
+int looped(int *a, int n) {
+  while (a[0] > n) n++;
   return a[n];
 }
 
