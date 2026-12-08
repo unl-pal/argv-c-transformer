@@ -161,7 +161,6 @@ more info.
 - `[Havoc Settings]` - bounds emitted as `__HAVOC_*` macros into each benchmark: `havocArgcMin`, `havocArgcMax`, `havocStrMax`, `havocBlockMax`, `havocArrayElems`, plus:
   - `clampIntegers` (default true): bound each integer param that indexes a pointer param so the index stays inside that pointer's storage, sized from the body's constant indices where it has them
   - `clampFixedArrays` (default true): also bound integer params that index a constant-size array, such as a local `buf[16]`, to its length
-  - `clampUnlinked` (`reaching` | `all` | `none`, default `reaching`): when the indexing can't be followed, which other integer params are bounded to `[0, K)`, K the fewest elements in any pointer param's storage; `reaching` picks those used in an index, pointer offset, library call or pointer loop
   - `havocPointerDepth` (default 1): how many levels of pointers inside havocked storage get storage of their own; a function needing more is not harnessed; 0 = generic model, inner pointers left nondet
   - `havocFieldwise` (default true): typed per-field nondets; false = bulk `__VERIFIER_nondet_memory`; ignored at `havocPointerDepth=0`, which always bulk-fills
 - `[Stage Directories]` - `databaseDir`, `filterDir`, `transformDir`, `benchmarkDir`

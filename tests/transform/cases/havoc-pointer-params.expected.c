@@ -61,8 +61,8 @@ int main(void) {
     third(__h2);
   }
   {
-    char __h3[2];
-    first_char(__havoc_cstring_fill(__h3, 2));
+    char __h3[__HAVOC_STR_MAX];
+    first_char(__havoc_cstring_fill(__h3, __HAVOC_STR_MAX));
   }
   {
     unsigned char __h4[__HAVOC_BLOCK_MAX];
@@ -70,8 +70,8 @@ int main(void) {
     opaque((void *)__h4);
   }
   {
-    struct Point __h5[1];
-    for (int __i0 = 0; __i0 < 1; ++__i0) {
+    struct Point __h5[__HAVOC_ARRAY_ELEMS];
+    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0) {
       __h5[__i0].x = __VERIFIER_nondet_int();
       __h5[__i0].y = __VERIFIER_nondet_int();
     }

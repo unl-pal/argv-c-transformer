@@ -34,8 +34,8 @@ namespace fs = std::filesystem;
 //   <name>.expected.c  - the exact output the pipeline must produce
 //
 // A name ending in -depth<N> runs with havocPointerDepth N (default 1); one
-// ending in -bulk runs with havocFieldwise off; -unlinked-all / -unlinked-none
-// set clampUnlinked; -fixed-off turns clampFixedArrays off.
+// ending in -bulk runs with havocFieldwise off; -fixed-off turns
+// clampFixedArrays off.
 //
 // Support headers (plain .h files) live alongside the cases and resolve
 // through the real filesystem, so #include "..." behaves as in the real
@@ -108,10 +108,6 @@ TEST_P(TransformGolden, MatchesExpected) {
   if (depthAt != std::string::npos)
     havoc.pointerDepth = std::stoul(testCase.name.substr(depthAt + std::strlen("-depth")));
   havoc.fieldwise = !llvm::StringRef(testCase.name).ends_with("-bulk");
-  if (llvm::StringRef(testCase.name).ends_with("-unlinked-all"))
-    havoc.clampUnlinked = HavocBounds::ClampUnlinked::All;
-  else if (llvm::StringRef(testCase.name).ends_with("-unlinked-none"))
-    havoc.clampUnlinked = HavocBounds::ClampUnlinked::None;
   havoc.clampFixedArrays = !llvm::StringRef(testCase.name).ends_with("-fixed-off");
 
   std::string out;

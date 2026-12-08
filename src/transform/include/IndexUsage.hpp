@@ -10,7 +10,6 @@
 #include <cstdint>
 #include <map>
 #include <optional>
-#include <set>
 
 /// What an access indexes: a pointer param, or a constant-size array of @c elems elements.
 struct IndexTarget {
@@ -21,16 +20,14 @@ struct IndexTarget {
 };
 
 /**
- * @brief How a function body indexes memory. Every map is keyed by parameter
- * position.
+ * @brief The accesses in a function body whose index is bounded by a constant
+ * or an integer param; every other access is ignored. Every map is keyed by
+ * parameter position.
  */
 struct IndexUsage {
-  bool conclusive = true; ///< False if some pointer or bounding integer use could not be followed.
   std::map<unsigned, uint64_t> minElems; ///< Elements a pointer's constant indices reach.
-  std::set<unsigned> passedToLibrary;    ///< Pointers handed to a library call, which may read on.
   /// Integer param -> each target it indexes -> the largest offset its index reaches past it.
   std::map<unsigned, std::map<IndexTarget, int64_t>> links;
-  std::set<unsigned> reaching; ///< Integer params used near a pointer access.
 };
 
 /// An integer type an index can be bounded by: not @c bool or an enum.

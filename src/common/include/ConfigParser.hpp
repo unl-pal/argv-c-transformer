@@ -58,10 +58,9 @@ struct PipelineConfig {
    * as __HAVOC_* macros, plus havocPointerDepth and havocFieldwise.
    */
   std::map<std::string, int> havoc = {
-      {"havocArgcMin", 1},     {"havocArgcMax", 4},    {"havocStrMax", 16},
-      {"havocBlockMax", 128},  {"havocArrayElems", 8}, {"havocPointerDepth", 1},
-      {"clampIntegers", 1},    {"havocFieldwise", 1},  {"clampUnlinked", 0},
-      {"clampFixedArrays", 1},
+      {"havocArgcMin", 1},    {"havocArgcMax", 4},    {"havocStrMax", 16},
+      {"havocBlockMax", 128}, {"havocArrayElems", 8}, {"havocPointerDepth", 1},
+      {"clampIntegers", 1},   {"havocFieldwise", 1},  {"clampFixedArrays", 1},
   };
 
   std::string databaseDir;  ///< Input tree for the filter stage ("" = unset).
@@ -246,18 +245,6 @@ inline PipelineConfig parsePipelineConfig(const std::string &configFile) {
         std::cerr << "Warning: '" << key << "' expects true or false - ignoring value '" << value
                   << "'" << std::endl;
       }
-    } else if (key == "clampUnlinked") {
-      std::string v = trim(value);
-      std::transform(v.begin(), v.end(), v.begin(), ::tolower);
-      if (v == "reaching")
-        config.havoc.at(key) = static_cast<int>(HavocBounds::ClampUnlinked::Reaching);
-      else if (v == "all")
-        config.havoc.at(key) = static_cast<int>(HavocBounds::ClampUnlinked::All);
-      else if (v == "none")
-        config.havoc.at(key) = static_cast<int>(HavocBounds::ClampUnlinked::None);
-      else
-        std::cerr << "Warning: 'clampUnlinked' expects reaching, all or none - ignoring value '"
-                  << value << "'" << std::endl;
     } else if (config.havoc.count(key)) {
       try {
         int parsed = value == "true" || value == "True"     ? 1
@@ -301,7 +288,6 @@ inline HavocBounds havocBoundsFromConfig(const PipelineConfig &config) {
   havoc.pointerDepth = config.havoc.at("havocPointerDepth");
   havoc.clampIntegers = config.havoc.at("clampIntegers") != 0;
   havoc.clampFixedArrays = config.havoc.at("clampFixedArrays") != 0;
-  havoc.clampUnlinked = static_cast<HavocBounds::ClampUnlinked>(config.havoc.at("clampUnlinked"));
   havoc.fieldwise = config.havoc.at("havocFieldwise") != 0;
   return havoc;
 }

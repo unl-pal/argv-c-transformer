@@ -16,8 +16,8 @@ int is_opaque(const struct box *b) { return b->opaque; }
 
 int main(void) {
   {
-    struct box __h0[1];
-    for (int __i0 = 0; __i0 < 1; ++__i0) {
+    struct box __h0[__HAVOC_ARRAY_ELEMS];
+    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0) {
       __h0[__i0].opaque = __VERIFIER_nondet_uint();
       __h0[__i0].color = __VERIFIER_nondet_uint();
     }

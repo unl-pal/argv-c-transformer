@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 
-// A constant loop bound sizes the storage exactly; the unrelated integer is not clamped.
+// A constant loop bound grows the storage; the unrelated integer is not clamped.
 int sum64(int *a, int scale) {
   int s = 0;
   for (int i = 0; i < 64; i++) s += a[i];
@@ -27,16 +27,22 @@ void copy(char *dst, const char *src, unsigned long n) { memcpy(dst, src, n); }
 // Each integer is clamped against the pointer it indexes.
 int pair(int a[4], int *b, int i, int j) { return a[i] + b[j]; }
 
-// Stepping the pointer can't be followed; n controls the loop that uses it, so only n is clamped.
+// A stepped pointer keeps no evidence, and n bounds no index, so nothing is clamped.
 int walk(int *a, int n, int k) {
   int s = 0;
   while (n-- > 0) s += *a++;
   return s + k;
 }
 
-// Raising a bounding integer drops its link, but it still reaches the index.
+// Raising a bounding integer drops its link, so it is left unclamped.
 int raised(int *a, int n) {
   n++;
+  return a[n];
+}
+
+// Moving a pointer drops its links: a[n] no longer measures from the storage main passes.
+int moved(int *a, int n) {
+  a += 2;
   return a[n];
 }
 
@@ -47,13 +53,13 @@ int shifted(int *a, int n) {
   return a[n];
 }
 
-// Indices still link when other uses can't be followed; k reaches nothing and is left alone.
+// Indices still link beside uses the analysis ignores; k bounds nothing and is left alone.
 int partial(int *a, int n, int k) {
   int *b = a + 1;
   return a[n] + b[0] + k;
 }
 
-// An integer in an index the analysis can't bound is clamped to the smallest storage.
+// An index the analysis can't bound links nothing, so n is left unclamped.
 int scaled(int *a, int n, int k) { return a[n * 2] + k; }
 
 // An integer indexing a local array is clamped to its length, alongside the pointer it indexes.
@@ -84,7 +90,7 @@ void into(char *src, int n) {
   memcpy(buf, src, n);
 }
 
-// An index into storage of unknown size can't be bounded, so the reaching integer is clamped.
+// An index into storage of unknown size bounds nothing.
 int *cursor;
 int unknown(int *a, int n) { return a[0] + cursor[n]; }
 
@@ -116,7 +122,7 @@ int alone(int n) {
 // A library length past the default grows the storage it touches.
 void padded(char *dst, const char *src, unsigned long n) { memcpy(dst, src, n + 20); }
 
-// A step past 1 can skip a != limit, so it bounds nothing and only reaching clamps n.
+// A step past 1 can skip a != limit, so it bounds nothing.
 int strided(int *a, int n) {
   int s = 0;
   for (int i = 0; i != n; i += 2) s += a[i];

@@ -27,9 +27,6 @@ struct HavocBounds {
   /** Also clamp integer params that index a constant-size array (local, global or field) to its
    * length. Ignored without clampIntegers. */
   bool clampFixedArrays = true;
-  /** Unlinked integer params clamped to the smallest storage when the indexing can't be followed:
-   * those reaching a pointer access, all, or none. */
-  enum class ClampUnlinked { Reaching, All, None } clampUnlinked = ClampUnlinked::Reaching;
   /** Fill each scalar field with its typed nondet where one exists; false bulk-fills with
    * nondet_memory. Ignored at pointerDepth 0, which always bulk-fills. */
   bool fieldwise = true;
