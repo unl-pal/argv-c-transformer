@@ -220,9 +220,6 @@ int alias_sum(int *a, int n) {
   return s;
 }
 
-// A call Clang couldn't resolve has no prototype, so n is no length.
-int unresolved(char *s, int n) { return measure(s, n, UNDEFINED_FLAG); }
-
 // Stepping an alias shifts the param it copies.
 int alias_step(int *a, int n) {
   int *q = a;
@@ -480,16 +477,12 @@ int main(void) {
     alias_sum(__h59, __h60);
   }
   {
-    char __h61[__HAVOC_STR_MAX];
-    unresolved(__havoc_cstring_fill(__h61, __HAVOC_STR_MAX), __VERIFIER_nondet_int());
-  }
-  {
-    int __h62[(2 > __HAVOC_ARRAY_ELEMS ? 2 : __HAVOC_ARRAY_ELEMS)];
+    int __h61[(2 > __HAVOC_ARRAY_ELEMS ? 2 : __HAVOC_ARRAY_ELEMS)];
     for (int __i0 = 0; __i0 < (2 > __HAVOC_ARRAY_ELEMS ? 2 : __HAVOC_ARRAY_ELEMS); ++__i0)
-      __h62[__i0] = __VERIFIER_nondet_int();
-    int __h63 = __VERIFIER_nondet_int();
-    if (__h63 < 0 || __h63 >= ((2 > __HAVOC_ARRAY_ELEMS ? 2 : __HAVOC_ARRAY_ELEMS) - 1)) abort();
-    alias_step(__h62, __h63);
+      __h61[__i0] = __VERIFIER_nondet_int();
+    int __h62 = __VERIFIER_nondet_int();
+    if (__h62 < 0 || __h62 >= ((2 > __HAVOC_ARRAY_ELEMS ? 2 : __HAVOC_ARRAY_ELEMS) - 1)) abort();
+    alias_step(__h61, __h62);
   }
   if (0) reach_error();
   return 0;

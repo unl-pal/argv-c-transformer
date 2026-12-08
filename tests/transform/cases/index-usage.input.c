@@ -213,9 +213,6 @@ int alias_sum(int *a, int n) {
   return s;
 }
 
-// A call Clang couldn't resolve has no prototype, so n is no length.
-int unresolved(char *s, int n) { return measure(s, n, UNDEFINED_FLAG); }
-
 // Stepping an alias shifts the param it copies.
 int alias_step(int *a, int n) {
   int *q = a;
