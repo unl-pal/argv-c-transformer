@@ -52,8 +52,8 @@ int wide(struct Wide *w) { return w->x > 0; }
 
 int main(void) {
   {
-    struct Rect __h0[1];
-    for (int __i0 = 0; __i0 < 1; ++__i0) {
+    struct Rect __h0[__HAVOC_ARRAY_ELEMS];
+    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0) {
       __h0[__i0].w = __VERIFIER_nondet_int();
       __h0[__i0].h = __VERIFIER_nondet_int();
     }
@@ -68,23 +68,23 @@ int main(void) {
     pick(__h1);
   }
   {
-    struct Tagged __h2[1];
-    for (int __i0 = 0; __i0 < 1; ++__i0) {
+    struct Tagged __h2[__HAVOC_ARRAY_ELEMS];
+    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0) {
       __h2[__i0].kind = __VERIFIER_nondet_int();
       __VERIFIER_nondet_memory((void *)&__h2[__i0].as, sizeof(__h2[__i0].as));
     }
     tagged(__h2);
   }
   {
-    struct Fixed __h3[1];
-    for (int __i0 = 0; __i0 < 1; ++__i0) {
+    struct Fixed __h3[__HAVOC_ARRAY_ELEMS];
+    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0) {
       __VERIFIER_nondet_memory((void *)&__h3[__i0].id, sizeof(__h3[__i0].id));
       __h3[__i0].value = __VERIFIER_nondet_int();
     }
     fixed(__h3);
   }
   {
-    struct Wide __h4[1];
+    struct Wide __h4[__HAVOC_ARRAY_ELEMS];
     __VERIFIER_nondet_memory(__h4, sizeof(__h4));
     wide(__h4);
   }

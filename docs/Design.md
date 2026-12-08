@@ -67,7 +67,6 @@ marks a candidate for a setting.
 | An integer parameter that indexes a pointer parameter stays inside its storage (`n < K - offset`) | A missing bounds check on `n` | `clampIntegers` |
 | An integer parameter that indexes a constant-size array stays inside it: `buf[n]` with `char buf[16]` gives `n < 16` | The classic overflow of the function's own buffer by an unchecked integer | `clampFixedArrays` |
 | A guard does not exempt an index: `n < 2 ? a[n] : f(n)` still clamps `n` | Bugs on the unguarded side for out-of-range `n` | only by turning the clamp off (`clampIntegers`, `clampFixedArrays`) |
-| When the indexing can't be followed, integers near an access fit the smallest storage | Any bug that needs that integer past `K`, indexing or not | `clampUnlinked` (`reaching`, `all`, `none`) |
 | A pointer inside storage points at storage of its own, up to the depth bound; past it the function is not harnessed | A NULL or dangling inner pointer | `havocPointerDepth` (0 leaves inner pointers as nondet bytes) |
 | `argc` is in range and each `argv` row is a terminated string of `__HAVOC_STR_MAX` bytes | Bugs at more or longer arguments | `havocArgcMin`, `havocArgcMax`, `havocStrMax` |
 | A havocked call returns valid storage, never NULL, and its writes to globals and out-parameters are dropped | Unhandled NULL returns; bugs that need the callee's side effects | none (see "Intraprocedural by Design") |
@@ -102,19 +101,21 @@ uses, so a pointer-param function survives filtering exactly when the harness ca
 Storage sizes and integer clamps come from how the function body indexes memory, not
 from parameter types or names. Each clamp is a caller assumption (see above).
 
-- **Constant indices size storage.** `p[99]` gives `p` 100 elements, since any real
-  caller must supply that much. The size is exact only when every use of `p` is
-  understood; otherwise evidence only grows the default.
+- **Only accesses with a bound count.** An access whose base or index isn't understood is
+  ignored rather than treated as a reason to distrust the rest; the clamps are best-effort,
+  not a sound account of every access.
+- **Constant indices grow storage.** `p[99]` gives `p` 100 elements, since any real
+  caller must supply that much. Evidence never shrinks storage below the default, since
+  an ignored access may reach further.
 - **An integer is clamped against what it indexes**: a pointer parameter's storage, or a
   constant-size array's length (`clampFixedArrays`). Only a library call's `size_t`
   arguments count as lengths. An index no value fits (`buf[n + 10]` into `char buf[4]`)
   is left unclamped, so the overflow stays visible.
-- **Integers that index nothing stay unclamped.** When the body can't be followed,
-  `clampUnlinked` picks which other integers get the smallest-storage clamp: `reaching`
-  (default; those used near an access), `all`, or `none`. `all` over-constrains: across
-  228 repositories, 77% of integers in such functions appear in no index.
-- Byte-view casts (`(unsigned char *)p`) are the largest cause of an unfollowable body,
-  and are not handled.
+- **Integers that index nothing stay unclamped**, and so does a bounding integer or pointer
+  the body raises, steps or reassigns: its index no longer measures from the value `main`
+  chose.
+- Aliases (`T *q = p;`) and byte-view casts (`(unsigned char *)p`) are not followed, so
+  their indices bound nothing.
 
 ### Pointer Shapes
 

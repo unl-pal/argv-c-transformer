@@ -31,32 +31,6 @@ bool refersTo(const clang::Expr *E, const clang::ValueDecl *decl) {
   return ref && ref->getDecl() == decl;
 }
 
-/// The condition of a branch, loop or conditional operator; null for anything else.
-const clang::Expr *condOf(const clang::Stmt *S) {
-  if (const auto *s = llvm::dyn_cast<clang::IfStmt>(S)) return s->getCond();
-  if (const auto *s = llvm::dyn_cast<clang::WhileStmt>(S)) return s->getCond();
-  if (const auto *s = llvm::dyn_cast<clang::DoStmt>(S)) return s->getCond();
-  if (const auto *s = llvm::dyn_cast<clang::ForStmt>(S)) return s->getCond();
-  if (const auto *s = llvm::dyn_cast<clang::ConditionalOperator>(S)) return s->getCond();
-  return nullptr;
-}
-
-const clang::Stmt *loopBody(const clang::Stmt *S) {
-  if (const auto *s = llvm::dyn_cast<clang::WhileStmt>(S)) return s->getBody();
-  if (const auto *s = llvm::dyn_cast<clang::DoStmt>(S)) return s->getBody();
-  if (const auto *s = llvm::dyn_cast<clang::ForStmt>(S)) return s->getBody();
-  return nullptr;
-}
-
-/// True if @p S names a pointer or array variable anywhere inside it.
-bool mentionsPointer(const clang::Stmt *S) {
-  if (!S) return false;
-  if (const auto *ref = llvm::dyn_cast<clang::DeclRefExpr>(S))
-    if (const auto *var = llvm::dyn_cast<clang::VarDecl>(ref->getDecl()))
-      return var->getType()->isAnyPointerType() || var->getType()->isArrayType();
-  return std::any_of(S->child_begin(), S->child_end(), mentionsPointer);
-}
-
 enum class Write { None, Lowers, Raises };
 
 /// How @p parent writes @p use: taking its address counts as raising it.
@@ -121,24 +95,24 @@ public:
   }
 
   bool VisitDeclRefExpr(clang::DeclRefExpr *E) {
+    std::optional<unsigned> pos = intParam(E->getDecl());
+    if (!pos) pos = pointerParam(E->getDecl());
+    if (!pos) return true;
     auto [use, parent] = climb(E);
-    if (std::optional<unsigned> pointer = pointerParam(E->getDecl())) {
-      checkEscape(*pointer, use, parent);
-      return true;
-    }
-    std::optional<unsigned> integer = intParam(E->getDecl());
-    if (!integer) return true;
-    if (writeOf(use, parent) == Write::Raises) _Raised.insert(*integer);
-    if (reachesPointerAccess(E)) usage.reaching.insert(*integer);
+    if (writeOf(use, parent) == Write::Raises) _Raised.insert(*pos);
     return true;
   }
 
+  /// Drops the evidence of every raised param: an index into or by it no longer measures from the
+  /// value @c main chose.
   IndexUsage finish() {
-    for (unsigned integer : _Raised) {
-      if (!usage.links.erase(integer)) continue;
-      usage.conclusive = false; // its indices no longer bound it, but it still reaches them
-      usage.reaching.insert(integer);
+    for (unsigned pos : _Raised) {
+      usage.links.erase(pos);
+      usage.minElems.erase(pos);
+      for (auto &[integer, targets] : usage.links)
+        std::erase_if(targets, [&](const auto &link) { return link.first.pointer == pos; });
     }
+    std::erase_if(usage.links, [](const auto &entry) { return entry.second.empty(); });
     return usage;
   }
 
@@ -148,16 +122,8 @@ private:
   /// Records an access into @p base at @p index (null for element 0) at @p site.
   void access(const clang::Expr *base, const clang::Expr *index, const clang::Stmt *site) {
     std::optional<IndexTarget> target = resolve(base);
-    std::optional<Term> max = index ? upper(index, site) : Term{};
-    if (!max) {
-      if ((target && target->pointer) || mentionsIntParam(index)) inconclusive();
-      return;
-    }
-    if (!target) {
-      if (max->param) inconclusive(); // an integer indexes storage of unknown size
-      return;
-    }
-    record(*target, *max);
+    if (!target) return;
+    if (std::optional<Term> max = index ? upper(index, site) : Term{}) record(*target, *max);
   }
 
   /// Records an index reaching @p max into @p target: a link for its integer param, and the
@@ -167,9 +133,7 @@ private:
       int64_t &largest = usage.links[*max.param].try_emplace(target, max.offset).first->second;
       largest = std::max(largest, max.offset);
     }
-    if (!target.pointer) return;
-    if (!max.param && max.offset < 0) return inconclusive();
-    if (max.offset < 0) return;
+    if (!target.pointer || max.offset < 0) return;
     uint64_t &have = usage.minElems[*target.pointer];
     have = std::max(have, static_cast<uint64_t>(max.offset) + 1);
   }
@@ -202,46 +166,6 @@ private:
     const clang::ConstantArrayType *array = _C.getAsConstantArrayType(base->getType());
     if (!array || array->getSize().isZero()) return std::nullopt;
     return IndexTarget{std::nullopt, array->getSize().getZExtValue()};
-  }
-
-  /// Marks the analysis inconclusive unless @p use of pointer param @p pointer is one the access
-  /// visitors account for: indexed, dereferenced, compared, tested, or passed to a direct call.
-  void checkEscape(unsigned pointer, const clang::Stmt *use, const clang::Stmt *parent) {
-    if (!parent ||
-        llvm::isa<clang::CompoundStmt, clang::ArraySubscriptExpr, clang::MemberExpr>(parent))
-      return;
-    if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(parent)) {
-      if (unary->getOpcode() != clang::UO_Deref && unary->getOpcode() != clang::UO_LNot)
-        inconclusive();
-      return;
-    }
-    if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(parent)) {
-      if (binary->isComparisonOp() || binary->isLogicalOp()) return;
-      if (binary->getOpcode() == clang::BO_Sub &&
-          stripped(binary->getRHS())->getType()->isAnyPointerType())
-        return; // pointer difference
-      const auto *deref = llvm::dyn_cast_or_null<clang::UnaryOperator>(climb(binary).second);
-      if (binary->getOpcode() != clang::BO_Add || !deref || deref->getOpcode() != clang::UO_Deref)
-        inconclusive();
-      return;
-    }
-    if (llvm::isa<clang::IfStmt, clang::WhileStmt, clang::DoStmt, clang::ForStmt,
-                  clang::ConditionalOperator>(parent)) {
-      if (condOf(parent) != use) inconclusive();
-      return;
-    }
-    if (const auto *cast = llvm::dyn_cast<clang::CStyleCastExpr>(parent)) {
-      if (!cast->getType()->isVoidType()) inconclusive();
-      return;
-    }
-    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(parent)) {
-      const clang::FunctionDecl *callee = call->getDirectCallee();
-      if (!callee || call->getCallee() == use) return inconclusive();
-      if (callee->getIdentifier() && callee->getName().starts_with("__VERIFIER_")) return;
-      if (isLibraryCallee(callee)) usage.passedToLibrary.insert(pointer); // may read on
-      return; // an in-file call is havocked away
-    }
-    inconclusive();
   }
 
   bool isLibraryCallee(const clang::FunctionDecl *callee) const {
@@ -355,39 +279,6 @@ private:
     return bound;
   }
 
-  /// True if @p use sits in an index, a pointer offset or a library call's arguments alongside a
-  /// pointer or array, or in the condition of a loop whose body uses one.
-  bool reachesPointerAccess(const clang::Stmt *use) const {
-    for (const clang::Stmt *child = use, *up = _PM.getParent(use); up;
-         child = up, up = _PM.getParent(up)) {
-      if (const auto *subscript = llvm::dyn_cast<clang::ArraySubscriptExpr>(up))
-        return subscript->getIdx() == child;
-      if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(up);
-          binary && binary->isAdditiveOp() && binary->getType()->isAnyPointerType())
-        return true;
-      if (const auto *call = llvm::dyn_cast<clang::CallExpr>(up)) {
-        const clang::FunctionDecl *callee = call->getDirectCallee();
-        if (callee && !isLibraryCallee(callee)) return false; // an in-file call, havocked away
-        return std::any_of(call->arg_begin(), call->arg_end(), [&](const clang::Expr *arg) {
-          return arg != child && mentionsPointer(arg);
-        });
-      }
-      if (const clang::Stmt *body = loopBody(up))
-        return condOf(up) == child && mentionsPointer(body);
-      if (!llvm::isa<clang::Expr>(up)) return false;
-    }
-    return false;
-  }
-
-  /// True if @p S names an integer param anywhere inside it.
-  bool mentionsIntParam(const clang::Stmt *S) const {
-    if (!S) return false;
-    if (const auto *ref = llvm::dyn_cast<clang::DeclRefExpr>(S))
-      return intParam(ref->getDecl()).has_value();
-    return std::any_of(S->child_begin(), S->child_end(),
-                       [&](const clang::Stmt *child) { return mentionsIntParam(child); });
-  }
-
   std::optional<unsigned> position(const clang::ValueDecl *decl) const {
     const auto *parm = llvm::dyn_cast_or_null<clang::ParmVarDecl>(decl);
     auto it = parm ? _Position.find(parm) : _Position.end();
@@ -429,8 +320,6 @@ private:
     return {use, parent};
   }
 
-  void inconclusive() { usage.conclusive = false; }
-
   /// Breaks cycles through a loop limit that names a loop variable (`i < i + 1`).
   struct DepthGuard {
     unsigned &depth;
@@ -443,7 +332,7 @@ private:
   clang::ParentMap _PM;
   mutable unsigned _Depth = 0;
   std::map<const clang::ParmVarDecl *, unsigned> _Position;
-  std::set<unsigned> _Raised; ///< Integer params increased or reassigned.
+  std::set<unsigned> _Raised; ///< Params increased, stepped or reassigned.
 };
 
 } // namespace

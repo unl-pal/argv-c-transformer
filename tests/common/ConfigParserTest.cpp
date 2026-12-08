@@ -97,21 +97,6 @@ TEST_F(ParseIniFileTest, PipelineConfigSysrootDefaultsEmpty) {
   EXPECT_TRUE(parsePipelineConfig(iniPath.string()).sysroot.empty());
 }
 
-TEST_F(ParseIniFileTest, ClampUnlinkedDefaultsToReachingAndParsesModes) {
-  std::ofstream(iniPath) << "debugLevel = 0\n";
-  EXPECT_EQ(havocBoundsFromConfig(parsePipelineConfig(iniPath.string())).clampUnlinked,
-            HavocBounds::ClampUnlinked::Reaching);
-  std::ofstream(iniPath) << "[Havoc Settings]\nclampUnlinked = None\n";
-  EXPECT_EQ(havocBoundsFromConfig(parsePipelineConfig(iniPath.string())).clampUnlinked,
-            HavocBounds::ClampUnlinked::None);
-  std::ofstream(iniPath) << "[Havoc Settings]\nclampUnlinked = all\n";
-  EXPECT_EQ(havocBoundsFromConfig(parsePipelineConfig(iniPath.string())).clampUnlinked,
-            HavocBounds::ClampUnlinked::All);
-  std::ofstream(iniPath) << "[Havoc Settings]\nclampUnlinked = some\n";
-  EXPECT_EQ(havocBoundsFromConfig(parsePipelineConfig(iniPath.string())).clampUnlinked,
-            HavocBounds::ClampUnlinked::Reaching);
-}
-
 TEST_F(ParseIniFileTest, ClampFixedArraysDefaultsOnAndParses) {
   std::ofstream(iniPath) << "debugLevel = 0\n";
   EXPECT_TRUE(havocBoundsFromConfig(parsePipelineConfig(iniPath.string())).clampFixedArrays);
