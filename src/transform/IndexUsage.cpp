@@ -68,7 +68,15 @@ Write writeOf(const clang::Stmt *use, const clang::Stmt *parent) {
   }
   const auto *binary = llvm::dyn_cast_or_null<clang::BinaryOperator>(parent);
   if (!binary || !binary->isAssignmentOp() || binary->getLHS() != use) return Write::None;
-  return binary->getOpcode() == clang::BO_SubAssign ? Write::Lowers : Write::Raises;
+  switch (binary->getOpcode()) {
+  case clang::BO_SubAssign:
+  case clang::BO_ShrAssign: // none of these exceed a non-negative n
+  case clang::BO_AndAssign:
+  case clang::BO_RemAssign:
+    return Write::Lowers;
+  default:
+    return Write::Raises;
+  }
 }
 
 class Analyzer : public clang::RecursiveASTVisitor<Analyzer> {

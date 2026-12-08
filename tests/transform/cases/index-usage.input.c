@@ -40,6 +40,13 @@ int raised(int *a, int n) {
   return a[n];
 }
 
+// Shifting, masking or a remainder never raises a non-negative integer, so the link stays.
+int shifted(int *a, int n) {
+  n >>= 1;
+  n &= 0xff;
+  return a[n];
+}
+
 // Indices still link when other uses can't be followed; k reaches nothing and is left alone.
 int partial(int *a, int n, int k) {
   int *b = a + 1;
