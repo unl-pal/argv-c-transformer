@@ -106,7 +106,10 @@ from parameter types or names. Each clamp is a caller assumption (see above).
   not a sound account of every access.
 - **Constant indices grow storage.** `p[99]` gives `p` 100 elements, since any real
   caller must supply that much. Evidence never shrinks storage below the default, since
-  an ignored access may reach further.
+  an ignored access may reach further. A constant library length counts the same way,
+  converted from bytes: `memset(p, 0, 100)` gives an `int *p` 25 elements, and a `void *`
+  100 bytes of `Opaque` storage. A conditional index (`a[c ? 50 : 0]`) is bounded by its
+  larger arm, since either may run.
 - **An integer is clamped against what it indexes**: a pointer parameter's storage, or a
   constant-size array's length (`clampFixedArrays`). Only a library call's `size_t`
   arguments count as lengths. An index no value fits (`buf[n + 10]` into `char buf[4]`)

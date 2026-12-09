@@ -180,6 +180,16 @@ int alone(int n) {
 // A library length past the default grows the storage it touches.
 void padded(char *dst, const char *src, unsigned long n) { memcpy(dst, src, n + 20); }
 
+// A constant byte length grows typed storage to the elements it covers, and opaque storage to
+// the bytes.
+void clear(int *a, void *b) {
+  memset(a, 0, 100);
+  memset(b, 0, 200);
+}
+
+// Either arm of a conditional index may run, so the larger one sizes the storage.
+int either(int *a, int c) { return a[c ? 50 : 0]; }
+
 // A step past 1 can skip a != limit, so it bounds nothing.
 int strided(int *a, int n) {
   int s = 0;
@@ -402,18 +412,32 @@ int main(void) {
     padded(__havoc_cstring_fill(__h48, 21), __havoc_cstring_fill(__h49, 21), __h50);
   }
   {
-    int __h51[__HAVOC_ARRAY_ELEMS];
-    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
+    int __h51[25];
+    for (int __i0 = 0; __i0 < 25; ++__i0)
       __h51[__i0] = __VERIFIER_nondet_int();
-    strided(__h51, __VERIFIER_nondet_int());
+    unsigned char __h52[200];
+    __VERIFIER_nondet_memory(__h52, sizeof(__h52));
+    clear(__h51, (void *)__h52);
   }
   {
-    int __h52[__HAVOC_ARRAY_ELEMS];
+    int __h53[51];
+    for (int __i0 = 0; __i0 < 51; ++__i0)
+      __h53[__i0] = __VERIFIER_nondet_int();
+    either(__h53, __VERIFIER_nondet_int());
+  }
+  {
+    int __h54[__HAVOC_ARRAY_ELEMS];
     for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
-      __h52[__i0] = __VERIFIER_nondet_int();
-    int __h53 = __VERIFIER_nondet_int();
-    if (__h53 < 0 || __h53 >= (__HAVOC_ARRAY_ELEMS - 1)) abort();
-    twice(__h52, __h53);
+      __h54[__i0] = __VERIFIER_nondet_int();
+    strided(__h54, __VERIFIER_nondet_int());
+  }
+  {
+    int __h55[__HAVOC_ARRAY_ELEMS];
+    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
+      __h55[__i0] = __VERIFIER_nondet_int();
+    int __h56 = __VERIFIER_nondet_int();
+    if (__h56 < 0 || __h56 >= (__HAVOC_ARRAY_ELEMS - 1)) abort();
+    twice(__h55, __h56);
   }
   if (0) reach_error();
   return 0;

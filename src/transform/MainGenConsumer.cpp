@@ -111,10 +111,12 @@ namespace {
  * never below the shape's default, since other accesses may go unseen.
  */
 void sizeFromIndices(std::vector<PointerPlan> &plans, const IndexUsage &usage,
-                     const HavocBounds &havoc) {
+                     const clang::FunctionDecl *func, const HavocBounds &havoc) {
   for (auto [pos, need] : usage.minElems) {
     PointerPlan &plan = plans[pos];
-    if (!plan.viable || plan.shape == PointerShape::Opaque) continue;
+    if (!plan.viable) continue;
+    if (plan.shape == PointerShape::Opaque) // byte storage
+      need *= elementBytes(func->getParamDecl(pos)->getType(), func->getASTContext());
     if (plan.shape == PointerShape::CString)
       need += 1; // the fill terminates the last byte, so keep the indexed ones nondet
     if (need > storageElementCount(plan, havoc).value) plan.elems = need;
@@ -179,7 +181,7 @@ MainGenConsumer::HarnessCall MainGenConsumer::genCallHarness(const clang::Functi
   }
 
   IndexUsage usage = indices.analyze(func);
-  if (anyPointer) sizeFromIndices(plans, usage, _Havoc);
+  if (anyPointer) sizeFromIndices(plans, usage, func, _Havoc);
 
   unsigned counter = _LocalCounter;
   for (size_t i = 0; i < plans.size(); ++i) {

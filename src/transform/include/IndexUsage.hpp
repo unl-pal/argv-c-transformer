@@ -6,6 +6,7 @@
 
 #include <clang/AST/ASTContext.h>
 #include <clang/AST/Decl.h>
+#include <algorithm>
 #include <compare>
 #include <cstdint>
 #include <map>
@@ -33,6 +34,15 @@ struct IndexUsage {
 /// An integer type an index can be bounded by: not @c bool or an enum.
 inline bool isIndexInteger(clang::QualType type) {
   return type->isIntegerType() && !type->isBooleanType() && !type->isEnumeralType();
+}
+
+/// Bytes in one element @p pointer points at, the unit of its @c minElems: 1 when unsized.
+inline uint64_t elementBytes(clang::QualType pointer, const clang::ASTContext &C) {
+  clang::QualType pointee = pointer->getPointeeType();
+  if (pointee.isNull() || pointee->isIncompleteType() || pointee->isFunctionType() ||
+      !pointee->isConstantSizeType())
+    return 1;
+  return std::max<int64_t>(C.getTypeSizeInChars(pointee).getQuantity(), 1);
 }
 
 /**

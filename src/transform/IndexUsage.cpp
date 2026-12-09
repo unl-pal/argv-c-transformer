@@ -155,8 +155,8 @@ private:
     have = std::max(have, static_cast<uint64_t>(max.offset) + 1);
   }
 
-  /// Bounds every buffer @p callee's prototype names by each integer param in a @c size_t
-  /// argument: a length reaches index length - 1.
+  /// Bounds every buffer @p callee's prototype names by each @c size_t argument: an integer
+  /// param length reaches index length - 1, and a constant byte length sizes a pointer param.
   void libraryCall(const clang::CallExpr *call, const clang::FunctionDecl *callee) {
     unsigned typed = std::min(call->getNumArgs(), callee->getNumParams());
     for (unsigned b = 0; b < typed; ++b) {
@@ -168,7 +168,13 @@ private:
         if (!_C.hasSameUnqualifiedType(callee->getParamDecl(k)->getType(), _C.getSizeType()))
           continue;
         std::optional<Term> length = upper(call->getArg(k), call);
-        if (length && length->param) record(*target, {length->param, length->offset - 1});
+        if (!length) continue;
+        if (length->param) {
+          record(*target, {length->param, length->offset - 1});
+        } else if (target->pointer && length->offset > 0) {
+          auto size = static_cast<int64_t>(elementBytes(stripped(buffer)->getType(), _C));
+          record(*target, {std::nullopt, (length->offset + size - 1) / size - 1});
+        }
       }
     }
   }
@@ -237,6 +243,8 @@ private:
       if (std::optional<Term> max = inductionBound<true>(var, site)) return max;
       return assignedUpper(var);
     }
+    if (const auto *choice = llvm::dyn_cast<clang::ConditionalOperator>(E)) // either arm may run
+      return join(upper(choice->getTrueExpr(), site), upper(choice->getFalseExpr(), site));
     const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(E);
     if (!binary) return std::nullopt;
     switch (binary->getOpcode()) {
@@ -280,6 +288,10 @@ private:
         std::optional<Term> r = upper(binary->getRHS(), site);
         if (l && r && !r->param) least = *l - r->offset;
       }
+    } else if (const auto *choice = llvm::dyn_cast<clang::ConditionalOperator>(E)) {
+      std::optional<int64_t> t = lower(choice->getTrueExpr(), site);
+      std::optional<int64_t> f = lower(choice->getFalseExpr(), site);
+      if (t && f) least = std::min(*t, *f);
     }
     if (!least && E->getType()->isUnsignedIntegerType()) least = 0;
     return least;

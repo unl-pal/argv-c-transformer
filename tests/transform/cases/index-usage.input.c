@@ -173,6 +173,16 @@ int alone(int n) {
 // A library length past the default grows the storage it touches.
 void padded(char *dst, const char *src, unsigned long n) { memcpy(dst, src, n + 20); }
 
+// A constant byte length grows typed storage to the elements it covers, and opaque storage to
+// the bytes.
+void clear(int *a, void *b) {
+  memset(a, 0, 100);
+  memset(b, 0, 200);
+}
+
+// Either arm of a conditional index may run, so the larger one sizes the storage.
+int either(int *a, int c) { return a[c ? 50 : 0]; }
+
 // A step past 1 can skip a != limit, so it bounds nothing.
 int strided(int *a, int n) {
   int s = 0;
