@@ -141,6 +141,12 @@ void into(char *src, int n) {
   memcpy(buf, src, n);
 }
 
+// A fortified call's object size is the destination's capacity, not a length (macOS's memcpy).
+void fortified(char *src, int n) {
+  char buf[16];
+  __builtin___memcpy_chk(buf, src, n, __builtin_object_size(buf, 0));
+}
+
 // An index into storage of unknown size bounds nothing.
 int *cursor;
 int unknown(int *a, int n) { return a[0] + cursor[n]; }

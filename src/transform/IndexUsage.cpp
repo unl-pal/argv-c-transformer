@@ -8,6 +8,7 @@
 #include <clang/AST/ParentMap.h>
 #include <clang/AST/RecursiveASTVisitor.h>
 #include <clang/AST/Stmt.h>
+#include <clang/Basic/Builtins.h>
 #include <clang/Basic/SourceManager.h>
 #include <llvm/Support/Casting.h>
 #include <algorithm>
@@ -167,6 +168,7 @@ private:
       for (unsigned k = 0; k < typed; ++k) {
         if (!_C.hasSameUnqualifiedType(callee->getParamDecl(k)->getType(), _C.getSizeType()))
           continue;
+        if (isObjectSize(call->getArg(k))) continue; // a fortified call's capacity check
         std::optional<Term> length = upper(call->getArg(k), call);
         if (!length) continue;
         if (length->param) {
@@ -222,6 +224,13 @@ private:
     if (!S) return false;
     if (llvm::isa<clang::LabelStmt>(S)) return true;
     return std::any_of(S->child_begin(), S->child_end(), containsLabel);
+  }
+
+  static bool isObjectSize(const clang::Expr *E) {
+    const auto *call = llvm::dyn_cast<clang::CallExpr>(stripped(E));
+    unsigned id = call ? call->getBuiltinCallee() : 0;
+    return id == clang::Builtin::BI__builtin_object_size ||
+           id == clang::Builtin::BI__builtin_dynamic_object_size;
   }
 
   bool isLibraryCallee(const clang::FunctionDecl *callee) const {

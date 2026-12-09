@@ -148,6 +148,12 @@ void into(char *src, int n) {
   memcpy(buf, src, n);
 }
 
+// A fortified call's object size is the destination's capacity, not a length (macOS's memcpy).
+void fortified(char *src, int n) {
+  char buf[16];
+  __builtin___memcpy_chk(buf, src, n, __builtin_object_size(buf, 0));
+}
+
 // An index into storage of unknown size bounds nothing.
 int *cursor;
 int unknown(int *a, int n) { return a[0] + cursor[n]; }
@@ -370,74 +376,80 @@ int main(void) {
     into(__havoc_cstring_fill(__h38, __HAVOC_STR_MAX), __h39);
   }
   {
-    int __h40[__HAVOC_ARRAY_ELEMS];
-    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
-      __h40[__i0] = __VERIFIER_nondet_int();
-    unknown(__h40, __VERIFIER_nondet_int());
+    char __h40[__HAVOC_STR_MAX];
+    int __h41 = __VERIFIER_nondet_int();
+    if (__h41 < 0 || __h41 >= 17 || __h41 >= (__HAVOC_STR_MAX + 1)) abort();
+    fortified(__havoc_cstring_fill(__h40, __HAVOC_STR_MAX), __h41);
   }
   {
-    int __h41[__HAVOC_ARRAY_ELEMS];
+    int __h42[__HAVOC_ARRAY_ELEMS];
     for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
-      __h41[__i0] = __VERIFIER_nondet_int();
-    measure(__h41, __VERIFIER_nondet_int());
+      __h42[__i0] = __VERIFIER_nondet_int();
+    unknown(__h42, __VERIFIER_nondet_int());
   }
   {
-    char __h42[__HAVOC_STR_MAX];
-    int __h43 = __VERIFIER_nondet_int();
-    if (__h43 < 0 || __h43 >= (__HAVOC_STR_MAX + 1)) abort();
-    fill(__havoc_cstring_fill(__h42, __HAVOC_STR_MAX), __VERIFIER_nondet_int(), __h43);
+    int __h43[__HAVOC_ARRAY_ELEMS];
+    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
+      __h43[__i0] = __VERIFIER_nondet_int();
+    measure(__h43, __VERIFIER_nondet_int());
   }
   {
     char __h44[__HAVOC_STR_MAX];
-    unsigned long __h45 = __VERIFIER_nondet_ulong();
-    if (__h45 >= (__HAVOC_STR_MAX + 1)) abort();
-    print(__havoc_cstring_fill(__h44, __HAVOC_STR_MAX), __VERIFIER_nondet_int(), __h45);
+    int __h45 = __VERIFIER_nondet_int();
+    if (__h45 < 0 || __h45 >= (__HAVOC_STR_MAX + 1)) abort();
+    fill(__havoc_cstring_fill(__h44, __HAVOC_STR_MAX), __VERIFIER_nondet_int(), __h45);
   }
   {
-    int __h46[__HAVOC_ARRAY_ELEMS];
+    char __h46[__HAVOC_STR_MAX];
+    unsigned long __h47 = __VERIFIER_nondet_ulong();
+    if (__h47 >= (__HAVOC_STR_MAX + 1)) abort();
+    print(__havoc_cstring_fill(__h46, __HAVOC_STR_MAX), __VERIFIER_nondet_int(), __h47);
+  }
+  {
+    int __h48[__HAVOC_ARRAY_ELEMS];
     for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
-      __h46[__i0] = __VERIFIER_nondet_int();
-    past(__h46, __VERIFIER_nondet_int());
+      __h48[__i0] = __VERIFIER_nondet_int();
+    past(__h48, __VERIFIER_nondet_int());
   }
   {
-    int __h47 = __VERIFIER_nondet_int();
-    if (__h47 < 0 || __h47 >= 16) abort();
-    alone(__h47);
+    int __h49 = __VERIFIER_nondet_int();
+    if (__h49 < 0 || __h49 >= 16) abort();
+    alone(__h49);
   }
   {
-    char __h48[21];
-    char __h49[21];
-    unsigned long __h50 = __VERIFIER_nondet_ulong();
-    if (__h50 >= 2) abort();
-    padded(__havoc_cstring_fill(__h48, 21), __havoc_cstring_fill(__h49, 21), __h50);
+    char __h50[21];
+    char __h51[21];
+    unsigned long __h52 = __VERIFIER_nondet_ulong();
+    if (__h52 >= 2) abort();
+    padded(__havoc_cstring_fill(__h50, 21), __havoc_cstring_fill(__h51, 21), __h52);
   }
   {
-    int __h51[25];
+    int __h53[25];
     for (int __i0 = 0; __i0 < 25; ++__i0)
-      __h51[__i0] = __VERIFIER_nondet_int();
-    unsigned char __h52[200];
-    __VERIFIER_nondet_memory(__h52, sizeof(__h52));
-    clear(__h51, (void *)__h52);
-  }
-  {
-    int __h53[51];
-    for (int __i0 = 0; __i0 < 51; ++__i0)
       __h53[__i0] = __VERIFIER_nondet_int();
-    either(__h53, __VERIFIER_nondet_int());
+    unsigned char __h54[200];
+    __VERIFIER_nondet_memory(__h54, sizeof(__h54));
+    clear(__h53, (void *)__h54);
   }
   {
-    int __h54[__HAVOC_ARRAY_ELEMS];
-    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
-      __h54[__i0] = __VERIFIER_nondet_int();
-    strided(__h54, __VERIFIER_nondet_int());
-  }
-  {
-    int __h55[__HAVOC_ARRAY_ELEMS];
-    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
+    int __h55[51];
+    for (int __i0 = 0; __i0 < 51; ++__i0)
       __h55[__i0] = __VERIFIER_nondet_int();
-    int __h56 = __VERIFIER_nondet_int();
-    if (__h56 < 0 || __h56 >= (__HAVOC_ARRAY_ELEMS - 1)) abort();
-    twice(__h55, __h56);
+    either(__h55, __VERIFIER_nondet_int());
+  }
+  {
+    int __h56[__HAVOC_ARRAY_ELEMS];
+    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
+      __h56[__i0] = __VERIFIER_nondet_int();
+    strided(__h56, __VERIFIER_nondet_int());
+  }
+  {
+    int __h57[__HAVOC_ARRAY_ELEMS];
+    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
+      __h57[__i0] = __VERIFIER_nondet_int();
+    int __h58 = __VERIFIER_nondet_int();
+    if (__h58 < 0 || __h58 >= (__HAVOC_ARRAY_ELEMS - 1)) abort();
+    twice(__h57, __h58);
   }
   if (0) reach_error();
   return 0;
