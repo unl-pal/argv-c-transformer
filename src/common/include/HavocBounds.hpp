@@ -4,6 +4,9 @@
 
 #pragma once
 
+/** Where an integer clamp is checked: in @c main before the call, or at each access it bounds. */
+enum class ClampSite { Entry, Access };
+
 /**
  * @brief Bounds on synthesized symbolic state, emitted as {@code __HAVOC_*}
  * macros ahead of each transformed file's {@code #include "argv_c_harness.h"}.
@@ -27,6 +30,8 @@ struct HavocBounds {
   /** Also clamp integer params that index a constant-size array (local, global or field) to its
    * length. Ignored without clampIntegers. */
   bool clampFixedArrays = true;
+  /** Where clamps are checked. Ignored without clampIntegers. */
+  ClampSite clampSite = ClampSite::Entry;
   /** Fill each scalar field with its typed nondet where one exists; false bulk-fills with
    * nondet_memory. Ignored at pointerDepth 0, which always bulk-fills. */
   bool fieldwise = true;

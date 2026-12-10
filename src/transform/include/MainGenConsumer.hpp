@@ -5,6 +5,8 @@
 #pragma once
 
 #include "HavocBounds.hpp"
+#include "HavocPolicy.hpp"
+#include "IndexUsage.hpp"
 
 #include <clang/AST/ASTConsumer.h>
 #include <clang/AST/ASTContext.h>
@@ -13,6 +15,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <vector>
 
 /**
  * @brief ASTConsumer that generates the benchmark entry point.
@@ -86,6 +89,14 @@ private:
    * @return The call; check {@code viable} before using it.
    */
   HarnessCall genCallHarness(const clang::FunctionDecl *func, clang::ASTContext &Context);
+
+  /**
+   * @brief Aborts before each access in @p func whose index @p usage links to an integer param,
+   * when the index would leave its target: a statement ahead of the enclosing statement where the
+   * access is always evaluated, else a @c __HAVOC_GUARD around the index.
+   */
+  void guardAccesses(const clang::FunctionDecl *func, const IndexUsage &usage,
+                     const std::vector<PointerPlan> &plans, clang::ASTContext &Context);
 
   /**
    * @brief Builds the harness body that invokes the renamed {@code original_main}.

@@ -104,6 +104,15 @@ TEST_F(ParseIniFileTest, ClampFixedArraysDefaultsOnAndParses) {
   EXPECT_FALSE(havocBoundsFromConfig(parsePipelineConfig(iniPath.string())).clampFixedArrays);
 }
 
+TEST_F(ParseIniFileTest, ClampSiteDefaultsToEntryAndParses) {
+  std::ofstream(iniPath) << "debugLevel = 0\n";
+  EXPECT_EQ(havocBoundsFromConfig(parsePipelineConfig(iniPath.string())).clampSite,
+            ClampSite::Entry);
+  std::ofstream(iniPath) << "[Havoc Settings]\nclampSite = access\n";
+  EXPECT_EQ(havocBoundsFromConfig(parsePipelineConfig(iniPath.string())).clampSite,
+            ClampSite::Access);
+}
+
 // ---------------------------------------------------------------------------
 // Small string helpers
 // ---------------------------------------------------------------------------

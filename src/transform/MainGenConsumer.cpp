@@ -13,9 +13,11 @@
 #include <clang/AST/Decl.h>
 #include <clang/AST/DeclBase.h>
 #include <clang/AST/Expr.h>
+#include <clang/AST/ParentMap.h>
 #include <clang/AST/RecursiveASTVisitor.h>
 #include <clang/Basic/SourceManager.h>
 #include <clang/Lex/Lexer.h>
+#include <llvm/ADT/STLExtras.h>
 #include <llvm/Support/Casting.h>
 #include <algorithm>
 #include <optional>
@@ -196,7 +198,7 @@ MainGenConsumer::HarnessCall MainGenConsumer::genCallHarness(const clang::Functi
     }
 
     std::vector<std::string> limits;
-    if (_Havoc.clampIntegers && isIndexInteger(declared))
+    if (_Havoc.clampIntegers && _Havoc.clampSite == ClampSite::Entry && isIndexInteger(declared))
       if (auto links = usage.links.find(i); links != usage.links.end())
         limits = linkLimits(links->second, plans, _Havoc);
     if (!limits.empty()) {
@@ -213,9 +215,95 @@ MainGenConsumer::HarnessCall MainGenConsumer::genCallHarness(const clang::Functi
     call.args += "__VERIFIER_nondet_" + *suffix + "()";
   }
 
+  if (_Havoc.clampIntegers && _Havoc.clampSite == ClampSite::Access)
+    guardAccesses(func, usage, plans, Context);
+
   _LocalCounter = counter;
   call.viable = true;
   return call;
+}
+
+namespace {
+
+/**
+ * @brief The statement directly inside a block that evaluates @p site every time it runs, so a
+ * guard can go ahead of it; null when @p site is conditional within it (a loop condition, an
+ * @c && operand, a @c ?: arm, an unbraced body).
+ */
+const clang::Stmt *guardableStatement(const clang::Stmt *site, const clang::ParentMap &PM) {
+  for (const clang::Stmt *child = site, *parent = PM.getParent(site); parent;
+       child = parent, parent = PM.getParent(parent)) {
+    if (llvm::isa<clang::CompoundStmt>(parent)) return child;
+    if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(parent)) {
+      if (binary->isLogicalOp() && child == binary->getRHS()) return nullptr;
+    } else if (const auto *cond = llvm::dyn_cast<clang::AbstractConditionalOperator>(parent)) {
+      if (child != cond->getCond()) return nullptr;
+    } else if (const auto *ifStmt = llvm::dyn_cast<clang::IfStmt>(parent)) {
+      if (child != ifStmt->getCond()) return nullptr;
+    } else if (const auto *switchStmt = llvm::dyn_cast<clang::SwitchStmt>(parent)) {
+      if (child != switchStmt->getCond()) return nullptr;
+    } else if (llvm::isa<clang::StmtExpr>(parent) ||
+               !llvm::isa<clang::Expr, clang::DeclStmt, clang::ReturnStmt>(parent)) {
+      return nullptr;
+    }
+  }
+  return nullptr;
+}
+
+/// The whitespace before @p loc on its line, or nullopt if anything else precedes it.
+std::optional<std::string> lineIndent(clang::SourceLocation loc, const clang::SourceManager &mgr) {
+  auto [file, offset] = mgr.getDecomposedLoc(loc);
+  llvm::StringRef buffer = mgr.getBufferData(file);
+  size_t start = buffer.rfind('\n', offset);
+  start = start == llvm::StringRef::npos ? 0 : start + 1;
+  llvm::StringRef indent = buffer.slice(start, offset);
+  if (indent.find_first_not_of(" \t") != llvm::StringRef::npos) return std::nullopt;
+  return indent.str();
+}
+
+} // namespace
+
+void MainGenConsumer::guardAccesses(const clang::FunctionDecl *func, const IndexUsage &usage,
+                                    const std::vector<PointerPlan> &plans,
+                                    clang::ASTContext &Context) {
+  const clang::SourceManager &mgr = Context.getSourceManager();
+  const clang::LangOptions &opts = Context.getLangOpts();
+  clang::ParentMap PM(func->getBody());
+  std::set<std::pair<const clang::Stmt *, std::string>> emitted;
+  for (const LinkedAccess &access :
+       llvm::reverse(usage.accesses)) { // inserts at one spot stack in reverse
+    if (!access.target.pointer && !_Havoc.clampFixedArrays) continue;
+    ElementCount count = access.target.pointer
+                             ? storageElementCount(plans[*access.target.pointer], _Havoc)
+                             : ElementCount{access.target.elems, ""};
+    if (static_cast<int64_t>(count.value) - access.offset <= 0)
+      continue; // no value fits, so leave the overflow visible
+    clang::SourceRange range = access.index->getSourceRange();
+    if (range.getBegin().isMacroID() || range.getEnd().isMacroID()) {
+      debugLog(2, "[transform] index spelled in a macro; access in " + func->getNameAsString() +
+                      " left unguarded");
+      continue;
+    }
+    std::string index =
+        clang::Lexer::getSourceText(clang::CharSourceRange::getTokenRange(range), mgr, opts).str();
+    const clang::ParmVarDecl *param = func->getParamDecl(access.param);
+    std::string bad;
+    if (param->getType()->isSignedIntegerType()) bad = param->getNameAsString() + " < 0 || ";
+    bad += "(" + index + ")" + (access.length ? " > " : " >= ") + count.spelling();
+
+    const clang::Stmt *stmt = guardableStatement(access.site, PM);
+    if (stmt && stmt->getBeginLoc().isMacroID()) stmt = nullptr;
+    if (!emitted.insert({stmt ? stmt : access.index, bad}).second)
+      continue; // a length shared by two buffers
+    if (!stmt) {
+      _Rewriter.InsertTextBefore(range.getBegin(), "__HAVOC_GUARD(" + bad + ", ");
+      _Rewriter.InsertTextAfterToken(range.getEnd(), ")");
+      continue;
+    }
+    std::optional<std::string> indent = lineIndent(stmt->getBeginLoc(), mgr);
+    _Rewriter.InsertTextBefore(stmt->getBeginLoc(),
+                               "if (" + bad + ") abort();" + (indent ? "\n" + *indent : " "));
+  }
 }
 
 std::string MainGenConsumer::genMainHarness(const clang::FunctionDecl *mainFn) {

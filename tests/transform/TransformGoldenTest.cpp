@@ -35,7 +35,7 @@ namespace fs = std::filesystem;
 //
 // A name ending in -depth<N> runs with havocPointerDepth N (default 1); one
 // ending in -bulk runs with havocFieldwise off; -fixed-off turns
-// clampFixedArrays off.
+// clampFixedArrays off; -access checks clamps at each access (clampSite access).
 //
 // Support headers (plain .h files) live alongside the cases and resolve
 // through the real filesystem, so #include "..." behaves as in the real
@@ -109,6 +109,7 @@ TEST_P(TransformGolden, MatchesExpected) {
     havoc.pointerDepth = std::stoul(testCase.name.substr(depthAt + std::strlen("-depth")));
   havoc.fieldwise = !llvm::StringRef(testCase.name).ends_with("-bulk");
   havoc.clampFixedArrays = !llvm::StringRef(testCase.name).ends_with("-fixed-off");
+  if (llvm::StringRef(testCase.name).ends_with("-access")) havoc.clampSite = ClampSite::Access;
 
   std::string out;
   llvm::raw_string_ostream os(out);

@@ -61,6 +61,7 @@ struct PipelineConfig {
       {"havocArgcMin", 1},    {"havocArgcMax", 4},    {"havocStrMax", 16},
       {"havocBlockMax", 128}, {"havocArrayElems", 8}, {"havocPointerDepth", 1},
       {"clampIntegers", 1},   {"havocFieldwise", 1},  {"clampFixedArrays", 1},
+      {"clampSite", 0}, // 0 = entry, 1 = access
   };
 
   std::string databaseDir;  ///< Input tree for the filter stage ("" = unset).
@@ -245,6 +246,15 @@ inline PipelineConfig parsePipelineConfig(const std::string &configFile) {
         std::cerr << "Warning: '" << key << "' expects true or false - ignoring value '" << value
                   << "'" << std::endl;
       }
+    } else if (key == "clampSite") {
+      std::string v = trim(value);
+      std::transform(v.begin(), v.end(), v.begin(), ::tolower);
+      if (v == "entry" || v == "access") {
+        config.havoc.at(key) = v == "access";
+      } else {
+        std::cerr << "Warning: 'clampSite' expects entry or access - ignoring value '" << value
+                  << "'" << std::endl;
+      }
     } else if (config.havoc.count(key)) {
       try {
         int parsed = value == "true" || value == "True"     ? 1
@@ -288,6 +298,7 @@ inline HavocBounds havocBoundsFromConfig(const PipelineConfig &config) {
   havoc.pointerDepth = config.havoc.at("havocPointerDepth");
   havoc.clampIntegers = config.havoc.at("clampIntegers") != 0;
   havoc.clampFixedArrays = config.havoc.at("clampFixedArrays") != 0;
+  havoc.clampSite = config.havoc.at("clampSite") ? ClampSite::Access : ClampSite::Entry;
   havoc.fieldwise = config.havoc.at("havocFieldwise") != 0;
   return havoc;
 }

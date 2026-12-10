@@ -53,6 +53,9 @@ static inline char *__havoc_cstring_fill(char *buf, size_t cap) {
   return buf;
 }
 
+/* v, after aborting if bad: guards an index evaluated only on some paths of its statement. */
+#define __HAVOC_GUARD(bad, v) ((bad) ? abort() : (void)0, (v))
+
 /* Bounds on synthesized symbolic state (__HAVOC_ARGC_MIN/MAX, __HAVOC_STR_MAX,
  * __HAVOC_BLOCK_MAX) are NOT defined here. Instead they are emitted per
  * benchmark and therefore tunable. */

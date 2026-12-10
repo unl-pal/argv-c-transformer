@@ -111,6 +111,9 @@ public:
       usage.minElems.erase(pos);
       for (auto &[integer, targets] : usage.links)
         std::erase_if(targets, [&](const auto &link) { return link.first.pointer == pos; });
+      std::erase_if(usage.accesses, [&](const LinkedAccess &access) {
+        return access.param == pos || access.target.pointer == pos;
+      });
     }
     std::erase_if(usage.links, [](const auto &entry) { return entry.second.empty(); });
     return usage;
@@ -123,7 +126,11 @@ private:
   void access(const clang::Expr *base, const clang::Expr *index, const clang::Stmt *site) {
     std::optional<IndexTarget> target = resolve(base);
     if (!target) return;
-    if (std::optional<Term> max = index ? upper(index, site) : Term{}) record(*target, *max);
+    std::optional<Term> max = index ? upper(index, site) : Term{};
+    if (!max) return;
+    record(*target, *max);
+    if (max->param)
+      usage.accesses.push_back({index, site, *max->param, *target, max->offset, false});
   }
 
   /// Records an index reaching @p max into @p target: a link for its integer param, and the
@@ -151,7 +158,10 @@ private:
         if (!_C.hasSameUnqualifiedType(callee->getParamDecl(k)->getType(), _C.getSizeType()))
           continue;
         std::optional<Term> length = upper(call->getArg(k), call);
-        if (length && length->param) record(*target, {length->param, length->offset - 1});
+        if (!length || !length->param) continue;
+        record(*target, {length->param, length->offset - 1});
+        usage.accesses.push_back(
+            {call->getArg(k), call, *length->param, *target, length->offset - 1, true});
       }
     }
   }

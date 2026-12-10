@@ -66,7 +66,7 @@ marks a candidate for a setting.
 | A constant index states the storage a caller provides: `p[99]` gives 100 elements | A caller passing less than the function indexes | none |
 | An integer parameter that indexes a pointer parameter stays inside its storage (`n < K - offset`) | A missing bounds check on `n` | `clampIntegers` |
 | An integer parameter that indexes a constant-size array stays inside it: `buf[n]` with `char buf[16]` gives `n < 16` | The classic overflow of the function's own buffer by an unchecked integer | `clampFixedArrays` |
-| A guard does not exempt an index: `n < 2 ? a[n] : f(n)` still clamps `n` | Bugs on the unguarded side for out-of-range `n` | only by turning the clamp off (`clampIntegers`, `clampFixedArrays`) |
+| A guard does not exempt an index: `n < 2 ? a[n] : f(n)` still clamps `n` | Bugs on the unguarded side for out-of-range `n` | `clampSite=access`, or turning the clamp off (`clampIntegers`, `clampFixedArrays`) |
 | A pointer inside storage points at storage of its own, up to the depth bound; past it the function is not harnessed | A NULL or dangling inner pointer | `havocPointerDepth` (0 leaves inner pointers as nondet bytes) |
 | `argc` is in range and each `argv` row is a terminated string of `__HAVOC_STR_MAX` bytes | Bugs at more or longer arguments | `havocArgcMin`, `havocArgcMax`, `havocStrMax` |
 | A havocked call returns valid storage, never NULL, and its writes to globals and out-parameters are dropped | Unhandled NULL returns; bugs that need the callee's side effects | none (see "Intraprocedural by Design") |
@@ -114,6 +114,14 @@ from parameter types or names. Each clamp is a caller assumption (see above).
 - **Integers that index nothing stay unclamped**, and so does a bounding integer or pointer
   the body raises, steps or reassigns: its index no longer measures from the value `main`
   chose.
+- **`clampSite` picks where a clamp is checked.** `entry` aborts in `main` on an integer
+  argument past any access it bounds. `access` aborts just before each such access, on the
+  index's live value, so a clamp holds only on the paths that reach it (`n < 2 ? a[n] : 0`
+  clamps `a[n]` alone). The guard is a statement ahead of the enclosing statement when that
+  statement always evaluates the access, and a `__HAVOC_GUARD(bad, index)` around the index
+  otherwise (loop conditions, unbraced bodies, `&&` and `?:` operands). Code that runs before
+  the access still runs for an out-of-range argument, so an assert there can fail for a value
+  `entry` would have excluded.
 - Aliases (`T *q = p;`) and byte-view casts (`(unsigned char *)p`) are not followed, so
   their indices bound nothing.
 
