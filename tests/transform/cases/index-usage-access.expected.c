@@ -88,6 +88,7 @@ int field(struct Rec *r, int i, int g[2][5], int x, int y) { if (i < 0 || (i) >=
 // A library length into a local buffer bounds it.
 void into(char *src, int n) {
   char buf[16];
+  if (n < 0 || (n) > 16) abort();
   if (n < 0 || (n) > __HAVOC_STR_MAX) abort();
   memcpy(buf, src, n);
 }

@@ -241,6 +241,11 @@ std::string locString(clang::SourceManager &mgr, clang::SourceLocation loc) {
 
 } // namespace
 
+bool isRewrittenCall(const clang::CallExpr *call, clang::ASTContext &context,
+                     const HavocBounds &havoc) {
+  return classifyCall(call, context, havoc).has_value();
+}
+
 // Anything not explicitly recognized is treated as side-effecting.
 // `mutableVars`: a for-loop's own init-declared variables.
 bool HavocCallsVisitor::isSideEffectFree(

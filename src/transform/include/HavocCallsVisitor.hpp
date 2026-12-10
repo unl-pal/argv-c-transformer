@@ -36,6 +36,11 @@ struct StoreTarget {
  * no-op, and enclosing loops/branches that become side-effect-free no-ops are
  * pruned.
  */
+/// True if the transform rewrites @p call's text (havocked, or rejected and its function
+/// discarded).
+bool isRewrittenCall(const clang::CallExpr *call, clang::ASTContext &context,
+                     const HavocBounds &havoc);
+
 class HavocCallsVisitor : public clang::RecursiveASTVisitor<HavocCallsVisitor> {
 public:
   /**
