@@ -284,9 +284,10 @@ void MainGenConsumer::guardAccesses(const clang::FunctionDecl *func, const Index
                       " left unguarded");
       continue;
     }
-    clang::CharSourceRange site =
-        clang::CharSourceRange::getTokenRange(access.site->getSourceRange());
-    if (_Rewriter.getRewrittenText(site) != clang::Lexer::getSourceText(site, mgr, opts))
+    clang::CharSourceRange site = clang::Lexer::makeFileCharRange(
+        clang::CharSourceRange::getTokenRange(access.site->getSourceRange()), mgr, opts);
+    if (site.isInvalid() ||
+        _Rewriter.getRewrittenText(site) != clang::Lexer::getSourceText(site, mgr, opts))
       continue; // inside a havocked call's text, so the access is gone
     std::string index =
         clang::Lexer::getSourceText(clang::CharSourceRange::getTokenRange(range), mgr, opts).str();

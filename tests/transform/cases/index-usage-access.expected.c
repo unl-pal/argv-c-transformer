@@ -177,6 +177,11 @@ int consumed(int *a, int n) { return __VERIFIER_nondet_int(); }
 char *hoisted(const char **names, int n) { char __hret0[__HAVOC_STR_MAX];
 return __havoc_cstring_fill(__hret0, __HAVOC_STR_MAX); }
 
+#define AT(p, i) p[i]
+
+// An access whose expression is spelled in a macro is left unguarded.
+int wrapped(int *a, int n) { return AT(a, n); }
+
 int main(void) {
   {
     int __h0[64];
@@ -346,6 +351,12 @@ int main(void) {
     for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
       __h31[__i0] = __VERIFIER_nondet_int();
     consumed(__h31, __VERIFIER_nondet_int());
+  }
+  {
+    int __h32[__HAVOC_ARRAY_ELEMS];
+    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
+      __h32[__i0] = __VERIFIER_nondet_int();
+    wrapped(__h32, __VERIFIER_nondet_int());
   }
   if (0) reach_error();
   return 0;

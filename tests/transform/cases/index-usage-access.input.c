@@ -159,3 +159,8 @@ int consumed(int *a, int n) { return helper(a[n]); }
 
 // Nor does one inside a havocked pointer return, whose call becomes hoisted storage.
 char *hoisted(const char **names, int n) { return name(names[n - 1]); }
+
+#define AT(p, i) p[i]
+
+// An access whose expression is spelled in a macro is left unguarded.
+int wrapped(int *a, int n) { return AT(a, n); }
