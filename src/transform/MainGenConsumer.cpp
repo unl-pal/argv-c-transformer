@@ -6,7 +6,6 @@
 
 #include "DebugLog.hpp"
 #include "HarnessHeaderData.hpp"
-#include "HavocCallsVisitor.hpp"
 #include "HavocPolicy.hpp"
 #include "IndexUsage.hpp"
 #include "VerifierNames.hpp"
@@ -28,9 +27,10 @@
 
 MainGenConsumer::MainGenConsumer(std::shared_ptr<std::set<std::string>> discardedFunctions,
                                  std::shared_ptr<std::set<std::string>> neededFwdDecls,
-                                 clang::Rewriter &rewriter, const HavocBounds &havoc)
+                                 clang::Rewriter &rewriter, const HavocBounds &havoc,
+                                 std::shared_ptr<const EditedRanges> edited)
     : _DiscardedFunctions(discardedFunctions), _NeededFwdDecls(neededFwdDecls), _Rewriter(rewriter),
-      _Havoc(havoc) {}
+      _Havoc(havoc), _Edited(edited) {}
 
 void MainGenConsumer::HandleTranslationUnit(clang::ASTContext &Context) {
   clang::SourceManager &mgr = Context.getSourceManager();
@@ -251,15 +251,6 @@ const clang::Stmt *guardableStatement(const clang::Stmt *site, const clang::Pare
   return nullptr;
 }
 
-/// True if an enclosing call of @p site is one the transform rewrites, erasing @p site with it.
-bool insideRewrittenCall(const clang::Stmt *site, const clang::ParentMap &PM,
-                         clang::ASTContext &context, const HavocBounds &havoc) {
-  for (const clang::Stmt *parent = PM.getParent(site); parent; parent = PM.getParent(parent))
-    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(parent))
-      if (isRewrittenCall(call, context, havoc)) return true;
-  return false;
-}
-
 /// The whitespace before @p loc on its line, or nullopt if anything else precedes it.
 std::optional<std::string> lineIndent(clang::SourceLocation loc, const clang::SourceManager &mgr) {
   auto [file, offset] = mgr.getDecomposedLoc(loc);
@@ -294,7 +285,13 @@ void MainGenConsumer::guardAccesses(const clang::FunctionDecl *func, const Index
                       " left unguarded");
       continue;
     }
-    if (insideRewrittenCall(access.site, PM, Context, _Havoc)) continue; // the access is gone
+    clang::CharSourceRange site = clang::Lexer::makeFileCharRange(
+        clang::CharSourceRange::getTokenRange(access.site->getSourceRange()), mgr, opts);
+    if (site.isInvalid()) continue;
+    unsigned begin = mgr.getFileOffset(site.getBegin()), end = mgr.getFileOffset(site.getEnd());
+    if (std::any_of(_Edited->begin(), _Edited->end(),
+                    [&](const auto &edit) { return begin < edit.second && edit.first < end; }))
+      continue; // havocking replaced or erased the access
     std::string index =
         clang::Lexer::getSourceText(clang::CharSourceRange::getTokenRange(range), mgr, opts).str();
     const clang::ParmVarDecl *param = func->getParamDecl(access.param);

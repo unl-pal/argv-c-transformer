@@ -25,6 +25,9 @@ struct StoreTarget {
   bool operator==(const StoreTarget &) const = default;
 };
 
+/// Main-file offset ranges [begin, end) the havoc pass replaced or erased.
+using EditedRanges = std::vector<std::pair<unsigned, unsigned>>;
+
 /**
  * @brief Havocs every in-file function call so bodies become intraprocedural.
  *
@@ -36,11 +39,6 @@ struct StoreTarget {
  * no-op, and enclosing loops/branches that become side-effect-free no-ops are
  * pruned.
  */
-/// True if the transform rewrites @p call's text (havocked, or rejected and its function
-/// discarded).
-bool isRewrittenCall(const clang::CallExpr *call, clang::ASTContext &context,
-                     const HavocBounds &havoc);
-
 class HavocCallsVisitor : public clang::RecursiveASTVisitor<HavocCallsVisitor> {
 public:
   /**
@@ -49,9 +47,11 @@ public:
    *                        needed by a prototype-scope struct tag a havocked pointer casts to.
    * @param rewriter        Shared rewriter for modifying the source buffer.
    * @param havoc           Passed to {@code planPointer} for pointer-returning calls.
+   * @param edited          Output; every range this pass replaces or erases.
    */
   HavocCallsVisitor(clang::ASTContext *C, std::shared_ptr<std::set<std::string>> neededFwdDecls,
-                    clang::Rewriter &rewriter, HavocBounds havoc);
+                    clang::Rewriter &rewriter, HavocBounds havoc,
+                    std::shared_ptr<EditedRanges> edited);
 
   /**
    * @brief Havocs a call if it should be (in-file, non-library, non-verifier). A call inside a
@@ -135,6 +135,8 @@ private:
    * @brief Erases a statement's text, at most once per statement.
    * @param S The statement to remove from the output buffer.
    */
+  /// Records @p range in @c _Edited before it is replaced or erased.
+  void noteEdit(clang::CharSourceRange range);
   void eraseStmt(const clang::Stmt *S);
 
   /**
@@ -241,6 +243,7 @@ private:
 
   clang::ASTContext *_C;
   std::shared_ptr<std::set<std::string>> _NeededFwdDecls;
+  std::shared_ptr<EditedRanges> _Edited;
   clang::Rewriter &_Rewriter;
   HavocBounds _Havoc;
   /** Memoized computeNoOp results; mutable so the const isNoOp can fill it. */

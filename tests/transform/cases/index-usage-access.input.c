@@ -164,3 +164,17 @@ char *hoisted(const char **names, int n) { return name(names[n - 1]); }
 
 // An access whose expression is spelled in a macro is left unguarded.
 int wrapped(int *a, int n) { return AT(a, n); }
+
+void note(int v);
+
+// A loop havocking leaves empty is pruned, and its access with it.
+int pruned(int *a, int n) {
+  for (int i = 0; i < 4; i++) note(a[n]);
+  return 0;
+}
+
+// So is a statement that only reads beside a havocked call.
+int vacuous(int *a, int n) {
+  a[n] + helper(n);
+  return 0;
+}

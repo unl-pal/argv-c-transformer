@@ -183,6 +183,20 @@ return __havoc_cstring_fill(__hret0, __HAVOC_STR_MAX); }
 // An access whose expression is spelled in a macro is left unguarded.
 int wrapped(int *a, int n) { return AT(a, n); }
 
+
+
+// A loop havocking leaves empty is pruned, and its access with it.
+int pruned(int *a, int n) {
+  
+  return 0;
+}
+
+// So is a statement that only reads beside a havocked call.
+int vacuous(int *a, int n) {
+  
+  return 0;
+}
+
 int main(void) {
   {
     int __h0[64];
@@ -358,6 +372,18 @@ int main(void) {
     for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
       __h32[__i0] = __VERIFIER_nondet_int();
     wrapped(__h32, __VERIFIER_nondet_int());
+  }
+  {
+    int __h33[__HAVOC_ARRAY_ELEMS];
+    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
+      __h33[__i0] = __VERIFIER_nondet_int();
+    pruned(__h33, __VERIFIER_nondet_int());
+  }
+  {
+    int __h34[__HAVOC_ARRAY_ELEMS];
+    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
+      __h34[__i0] = __VERIFIER_nondet_int();
+    vacuous(__h34, __VERIFIER_nondet_int());
   }
   if (0) reach_error();
   return 0;

@@ -5,6 +5,7 @@
 #pragma once
 
 #include "HavocBounds.hpp"
+#include "HavocCallsVisitor.hpp"
 #include "HavocPolicy.hpp"
 #include "IndexUsage.hpp"
 
@@ -43,10 +44,11 @@ public:
    * @param rewriter       Shared rewriter for modifying the source buffer.
    * @param havoc          Bounds emitted as the __HAVOC_* macro definitions
    *                       ahead of the argv_c_harness.h #include.
+   * @param edited         Ranges havocking replaced or erased; no access inside one is guarded.
    */
   MainGenConsumer(std::shared_ptr<std::set<std::string>> discardedFunctions,
                   std::shared_ptr<std::set<std::string>> neededFwdDecls, clang::Rewriter &rewriter,
-                  const HavocBounds &havoc);
+                  const HavocBounds &havoc, std::shared_ptr<const EditedRanges> edited);
 
   /**
    * @brief Renames an existing {@code main} and appends the generated harness main.
@@ -130,4 +132,5 @@ private:
   clang::Rewriter &_Rewriter;
   unsigned _LocalCounter = 0;
   HavocBounds _Havoc;
+  std::shared_ptr<const EditedRanges> _Edited;
 };

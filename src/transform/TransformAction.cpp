@@ -93,11 +93,13 @@ TransformAction::CreateASTConsumer(clang::CompilerInstance &compiler, llvm::Stri
   // forward declarations into the file prelude once every call is known.
   auto neededFwdDecls = std::make_shared<std::set<std::string>>();
 
+  auto edited = std::make_shared<EditedRanges>(); // MainGenConsumer guards no access inside one
+
   std::vector<std::unique_ptr<clang::ASTConsumer>> tempVector;
-  tempVector.emplace_back(
-      std::make_unique<HavocCallsConsumer>(discardedFunctions, neededFwdDecls, _Rewriter, _Havoc));
-  tempVector.emplace_back(
-      std::make_unique<MainGenConsumer>(discardedFunctions, neededFwdDecls, _Rewriter, _Havoc));
+  tempVector.emplace_back(std::make_unique<HavocCallsConsumer>(discardedFunctions, neededFwdDecls,
+                                                               _Rewriter, _Havoc, edited));
+  tempVector.emplace_back(std::make_unique<MainGenConsumer>(discardedFunctions, neededFwdDecls,
+                                                            _Rewriter, _Havoc, edited));
   tempVector.emplace_back(
       std::make_unique<AddStdIncludesConsumer>(existingIncludes, _UnresolvedTypeNames, _Rewriter));
 

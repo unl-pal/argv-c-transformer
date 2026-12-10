@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include "HavocCallsVisitor.hpp"
+
 #include "HavocBounds.hpp"
 
 #include <clang/AST/ASTConsumer.h>
@@ -43,10 +45,12 @@ public:
    *        {@code MainGenConsumer} which emits them into the file prelude.
    * @param rewriter        Shared rewriter for modifying the source buffer.
    * @param havoc           Passed to {@code planPointer} for pointer-returning calls.
+   * @param edited          Output; every range havocking replaced or erased.
    */
   HavocCallsConsumer(std::shared_ptr<std::set<std::string>> discardedFunctions,
                      std::shared_ptr<std::set<std::string>> neededFwdDecls,
-                     clang::Rewriter &rewriter, HavocBounds havoc);
+                     clang::Rewriter &rewriter, HavocBounds havoc,
+                     std::shared_ptr<EditedRanges> edited);
 
   /**
    * @brief Launches {@code HavocCallsVisitor} and strips any function that
@@ -61,4 +65,5 @@ private:
   std::shared_ptr<std::set<std::string>> _NeededFwdDecls;
   clang::Rewriter &_Rewriter;
   HavocBounds _Havoc;
+  std::shared_ptr<EditedRanges> _Edited;
 };

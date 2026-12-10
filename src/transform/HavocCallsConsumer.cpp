@@ -16,12 +16,13 @@
 
 HavocCallsConsumer::HavocCallsConsumer(std::shared_ptr<std::set<std::string>> discardedFunctions,
                                        std::shared_ptr<std::set<std::string>> neededFwdDecls,
-                                       clang::Rewriter &rewriter, HavocBounds havoc)
+                                       clang::Rewriter &rewriter, HavocBounds havoc,
+                                       std::shared_ptr<EditedRanges> edited)
     : _DiscardedFunctions(discardedFunctions), _NeededFwdDecls(neededFwdDecls), _Rewriter(rewriter),
-      _Havoc(havoc) {}
+      _Havoc(havoc), _Edited(edited) {}
 
 void HavocCallsConsumer::HandleTranslationUnit(clang::ASTContext &Context) {
-  HavocCallsVisitor Visitor(&Context, _NeededFwdDecls, _Rewriter, _Havoc);
+  HavocCallsVisitor Visitor(&Context, _NeededFwdDecls, _Rewriter, _Havoc, _Edited);
   Visitor.TraverseDecl(Context.getTranslationUnitDecl());
 
   // Strip any function whose body collapsed entirely to no-ops, or that

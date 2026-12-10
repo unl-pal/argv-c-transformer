@@ -241,10 +241,6 @@ std::string locString(clang::SourceManager &mgr, clang::SourceLocation loc) {
 
 } // namespace
 
-bool isRewrittenCall(const clang::CallExpr *call, clang::ASTContext &context,
-                     const HavocBounds &havoc) {
-  return classifyCall(call, context, havoc).has_value();
-}
 
 // Anything not explicitly recognized is treated as side-effecting.
 // `mutableVars`: a for-loop's own init-declared variables.
@@ -330,8 +326,10 @@ bool HavocCallsVisitor::isInitSideEffectFree(
 
 HavocCallsVisitor::HavocCallsVisitor(clang::ASTContext *C,
                                      std::shared_ptr<std::set<std::string>> neededFwdDecls,
-                                     clang::Rewriter &rewriter, HavocBounds havoc)
-    : _C(C), _NeededFwdDecls(neededFwdDecls), _Rewriter(rewriter), _Havoc(havoc) {};
+                                     clang::Rewriter &rewriter, HavocBounds havoc,
+                                     std::shared_ptr<EditedRanges> edited)
+    : _C(C), _NeededFwdDecls(neededFwdDecls), _Edited(edited), _Rewriter(rewriter),
+      _Havoc(havoc) {};
 
 bool HavocCallsVisitor::TraverseCallExpr(clang::CallExpr *E) {
   std::optional<HavocAction> action = classifyCall(E, *_C, _Havoc);
@@ -357,9 +355,10 @@ bool HavocCallsVisitor::VisitCallExpr(clang::CallExpr *E) {
     debugLog(4, "[transform] " + where + ": dropped void call");
     if (E->getBeginLoc().isMacroID() || E->getEndLoc().isMacroID())
       dropMacroSpelledCall(E, action->text);
-    else if (feedsExpression(E, *_C))
+    else if (feedsExpression(E, *_C)) {
+      noteEdit(clang::CharSourceRange::getTokenRange(E->getSourceRange()));
       _Rewriter.ReplaceText(E->getSourceRange(), "((void)0)");
-    else
+    } else
       eraseStmt(E);
     return true;
   }
@@ -369,6 +368,7 @@ bool HavocCallsVisitor::VisitCallExpr(clang::CallExpr *E) {
   if (!_RewrittenSpellings.insert(mgr.getFileOffset(action->text.getBegin())).second)
     return true; // text shared by several expansions (a #define body, a twice-used macro arg)
   debugLog(4, "[transform] " + where + ": havocked call -> " + action->replacement);
+  noteEdit(action->text);
   _Rewriter.ReplaceText(action->text, action->replacement);
   return true;
 }
@@ -485,6 +485,7 @@ bool HavocCallsVisitor::havocPointerReturn(clang::CallExpr *E, const PointerPlan
   PointerStorage store = renderPointerStorage(plan, stub, returnType.getAsString(),
                                               /*indent=*/"", heap);
 
+  noteEdit(clang::CharSourceRange::getTokenRange(E->getSourceRange()));
   _Rewriter.ReplaceText(E->getSourceRange(),
                         store.arg); // before the insert, which may share its start
   _Rewriter.InsertText(anchor->getBeginLoc(), store.decls, /*InsertAfter=*/false,
@@ -507,6 +508,7 @@ void HavocCallsVisitor::dropMacroSpelledCall(const clang::CallExpr *E,
   while (after[skip] == ' ' || after[skip] == '\t')
     ++skip;
   // Without a `;` after it the text is part of an expression, e.g. a #define body `(u.f(n))`.
+  noteEdit(text);
   if (!discarded || after[skip] != ';') {
     _Rewriter.ReplaceText(text, "((void)0)");
     return;
@@ -518,7 +520,15 @@ void HavocCallsVisitor::dropMacroSpelledCall(const clang::CallExpr *E,
 // Idempotent: re-removing an already-erased range confuses the Rewriter's delta bookkeeping.
 void HavocCallsVisitor::eraseStmt(const clang::Stmt *S) {
   if (!_ErasedStmts.insert(S).second) return;
+  noteEdit(clang::CharSourceRange::getTokenRange(S->getSourceRange()));
   _Rewriter.ReplaceText(S->getSourceRange(), "");
+}
+
+void HavocCallsVisitor::noteEdit(clang::CharSourceRange range) {
+  const clang::SourceManager &mgr = _C->getSourceManager();
+  range = clang::Lexer::makeFileCharRange(range, mgr, _C->getLangOpts());
+  if (range.isValid() && mgr.isInMainFile(range.getBegin()))
+    _Edited->emplace_back(mgr.getFileOffset(range.getBegin()), mgr.getFileOffset(range.getEnd()));
 }
 
 bool HavocCallsVisitor::isNoOp(const clang::Stmt *S) const {
