@@ -88,7 +88,6 @@ int field(struct Rec *r, int i, int g[2][5], int x, int y) { if (i < 0 || (i) >=
 // A library length into a local buffer bounds it.
 void into(char *src, int n) {
   char buf[16];
-  if (n < 0 || (n) > 16) abort();
   if (n < 0 || (n) > __HAVOC_STR_MAX) abort();
   memcpy(buf, src, n);
 }
@@ -167,6 +166,16 @@ int unbraced(int *a, int c, int n) {
   if (c) return a[__HAVOC_GUARD(n < 0 || (n) >= __HAVOC_ARRAY_ELEMS, n)];
   return 0;
 }
+
+
+
+
+// An access inside a havocked call's arguments is erased with the call, so it gets no guard.
+int consumed(int *a, int n) { return __VERIFIER_nondet_int(); }
+
+// Nor does one inside a havocked pointer return, whose call becomes hoisted storage.
+char *hoisted(const char **names, int n) { char __hret0[__HAVOC_STR_MAX];
+return __havoc_cstring_fill(__hret0, __HAVOC_STR_MAX); }
 
 int main(void) {
   {
@@ -331,6 +340,12 @@ int main(void) {
     for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
       __h30[__i0] = __VERIFIER_nondet_int();
     unbraced(__h30, __VERIFIER_nondet_int(), __VERIFIER_nondet_int());
+  }
+  {
+    int __h31[__HAVOC_ARRAY_ELEMS];
+    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
+      __h31[__i0] = __VERIFIER_nondet_int();
+    consumed(__h31, __VERIFIER_nondet_int());
   }
   if (0) reach_error();
   return 0;

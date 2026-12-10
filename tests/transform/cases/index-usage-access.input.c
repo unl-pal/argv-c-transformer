@@ -150,3 +150,12 @@ int unbraced(int *a, int c, int n) {
   if (c) return a[n];
   return 0;
 }
+
+int helper(int v);
+char *name(const char *s);
+
+// An access inside a havocked call's arguments is erased with the call, so it gets no guard.
+int consumed(int *a, int n) { return helper(a[n]); }
+
+// Nor does one inside a havocked pointer return, whose call becomes hoisted storage.
+char *hoisted(const char **names, int n) { return name(names[n - 1]); }
