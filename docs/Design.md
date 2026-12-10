@@ -76,6 +76,13 @@ Two boundaries go the other way and stay covered: a function that frees its poin
 parameter, or returns memory `main` discards, is reported, because the caller's half of
 that contract isn't part of the benchmark (see "Memory Tracking").
 
+Because every pointer parameter and havocked return is backed by storage, the function's
+own NULL checks (`if (!p) return -1;`) never fire, and the code behind them is dead. On the
+TACAS'27 evaluation programs (7,768 compared with their source), 216 such checks in 185
+programs test a havocked result and 867 in 551 test a pointer parameter; 727 programs
+(9.4%) have at least one. The detection is token-based, so these are lower bounds: it
+misses checks on aliases and inside macros.
+
 ### Supported Types
 
 Only C builtin primitives have `__VERIFIER_nondet_*` equivalents. The full set (defined in
