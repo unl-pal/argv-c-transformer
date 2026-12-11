@@ -73,18 +73,10 @@ public:
   bool VisitUnaryOperator(clang::UnaryOperator *E) {
     if (E->getOpcode() != clang::UO_Deref) return true;
     const auto *sum = llvm::dyn_cast<clang::BinaryOperator>(stripped(E->getSubExpr()));
-    if (!sum || sum->getOpcode() != clang::BO_Add) {
-      access(E->getSubExpr(), nullptr, E);
-      return true;
-    }
+    if (!sum || sum->getOpcode() != clang::BO_Add) return true;
     bool leftIsBase = sum->getLHS()->getType()->isAnyPointerType(); // *(p + i) or *(i + p)
     access(leftIsBase ? sum->getLHS() : sum->getRHS(), leftIsBase ? sum->getRHS() : sum->getLHS(),
            sum);
-    return true;
-  }
-
-  bool VisitMemberExpr(clang::MemberExpr *E) {
-    if (E->isArrow()) access(E->getBase(), nullptr, E);
     return true;
   }
 
@@ -119,11 +111,11 @@ public:
   IndexUsage usage;
 
 private:
-  /// Records an access into @p base at @p index (null for element 0) at @p site.
+  /// Records an access into @p base at @p index at @p site.
   void access(const clang::Expr *base, const clang::Expr *index, const clang::Stmt *site) {
     std::optional<IndexTarget> target = resolve(base);
     if (!target) return;
-    if (std::optional<Term> max = index ? upper(index, site) : Term{}) record(*target, *max);
+    if (std::optional<Term> max = upper(index, site)) record(*target, *max);
   }
 
   /// Records an index reaching @p max into @p target: a link for its integer param, and the
