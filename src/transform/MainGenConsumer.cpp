@@ -4,6 +4,7 @@
 
 #include "MainGenConsumer.hpp"
 
+#include "BodyStrip.hpp"
 #include "DebugLog.hpp"
 #include "HarnessHeaderData.hpp"
 #include "HavocPolicy.hpp"
@@ -260,16 +261,19 @@ public:
 
   bool TraverseFunctionDecl(clang::FunctionDecl *decl) {
     bool wasDiscarded = _InDiscardedBody;
-    _InDiscardedBody =
-        decl->doesThisDeclarationHaveABody() && _Discarded.count(decl->getNameAsString()) != 0;
+    bool wasMacroBody = _InMacroBody;
+    bool hasBody = decl->doesThisDeclarationHaveABody();
+    _InMacroBody = hasBody && bodyIsMacroExpanded(decl); // ships as written
+    _InDiscardedBody = hasBody && !_InMacroBody && _Discarded.count(decl->getNameAsString()) != 0;
     bool result = RecursiveASTVisitor::TraverseFunctionDecl(decl);
     _InDiscardedBody = wasDiscarded;
+    _InMacroBody = wasMacroBody;
     return result;
   }
 
   bool TraverseCallExpr(clang::CallExpr *call) {
     const clang::FunctionDecl *callee = call->getDirectCallee();
-    if (callee && _Mgr.isInMainFile(_Mgr.getFileLoc(callee->getLocation())))
+    if (!_InMacroBody && callee && _Mgr.isInMainFile(_Mgr.getFileLoc(callee->getLocation())))
       return true; // whole call is havocked or rejected away; nothing inside it survives
     return RecursiveASTVisitor::TraverseCallExpr(call);
   }
@@ -286,6 +290,7 @@ private:
   const std::set<std::string> &_Discarded;
   std::set<const clang::FunctionDecl *> &_Referenced;
   bool _InDiscardedBody = false;
+  bool _InMacroBody = false;
 };
 
 } // namespace
