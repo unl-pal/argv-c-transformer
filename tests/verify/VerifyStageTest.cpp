@@ -119,8 +119,9 @@ TEST_F(VerifyStageTest, PosixDeclRaisesLanguageVersionToGnu99) {
   GTEST_SKIP() << "relies on glibc's standard-gated declarations";
 #endif
   // Strict c99 defines __STRICT_ANSI__, so glibc hides POSIX declarations like strdup.
-  writeFile(filterDir / "dup.c", "#include <string.h>\n#include <stdlib.h>\n"
-                                 "int ok(int n) { char *s = strdup(\"x\"); free(s); return n > 4; }\n");
+  writeFile(filterDir / "dup.c",
+            "#include <string.h>\n#include <stdlib.h>\n"
+            "int ok(int n) { char *s = strdup(\"x\"); free(s); return n > 4; }\n");
 
   ASSERT_GE(transformAndVerify(), 1);
   ASSERT_TRUE(fs::exists(benchmarkDir / "dup__ok.i"));
@@ -135,6 +136,15 @@ TEST_F(VerifyStageTest, GnuExtensionRaisesLanguageVersionToGnu99) {
   ASSERT_GE(transformAndVerify(), 1);
   ASSERT_TRUE(fs::exists(benchmarkDir / "se__inc.i"));
   EXPECT_NE(readFile(benchmarkDir / "se__inc.yml").find("language_version: gnu99"),
+            std::string::npos);
+}
+
+TEST_F(VerifyStageTest, OmittedVariadicMacroArgumentsCompileUnderGnu) {
+  // Valid GNU C; clang flags it under c23-extensions even with -std=gnu23.
+  writeFile(filterDir / "dbg.c", "#define DBG(fmt, arg...) ((void)(fmt), ##arg)\n"
+                                 "int f(int a) { DBG(\"x\"); return a; }\n");
+  ASSERT_GE(transformAndVerify(), 1);
+  EXPECT_NE(readFile(benchmarkDir / "dbg__f.yml").find("language_version: gnu99"),
             std::string::npos);
 }
 
@@ -171,8 +181,7 @@ TEST_F(VerifyStageTest, StandardGatedLibraryDeclRaisesLanguageVersion) {
 
   ASSERT_GE(transformAndVerify(), 1);
   ASSERT_TRUE(fs::exists(benchmarkDir / "al__ok.i"));
-  EXPECT_NE(readFile(benchmarkDir / "al__ok.yml").find("language_version: c11"),
-            std::string::npos);
+  EXPECT_NE(readFile(benchmarkDir / "al__ok.yml").find("language_version: c11"), std::string::npos);
   EXPECT_NE(readFile(benchmarkDir / "al__ok.i").find("aligned_alloc ("), std::string::npos);
 }
 
