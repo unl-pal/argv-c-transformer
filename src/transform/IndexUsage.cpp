@@ -70,16 +70,6 @@ public:
     return true;
   }
 
-  bool VisitUnaryOperator(clang::UnaryOperator *E) {
-    if (E->getOpcode() != clang::UO_Deref) return true;
-    const auto *sum = llvm::dyn_cast<clang::BinaryOperator>(stripped(E->getSubExpr()));
-    if (!sum || sum->getOpcode() != clang::BO_Add) return true;
-    bool leftIsBase = sum->getLHS()->getType()->isAnyPointerType(); // *(p + i) or *(i + p)
-    access(leftIsBase ? sum->getLHS() : sum->getRHS(), leftIsBase ? sum->getRHS() : sum->getLHS(),
-           sum);
-    return true;
-  }
-
   bool VisitCallExpr(clang::CallExpr *E) {
     const clang::FunctionDecl *callee = E->getDirectCallee();
     if (callee && isLibraryCallee(callee)) libraryCall(E, callee);
@@ -208,23 +198,20 @@ private:
       starts = decl->isSingleDecl() && decl->getSingleDecl() == var;
     else if (const auto *assign = llvm::dyn_cast_or_null<clang::BinaryOperator>(loop->getInit()))
       starts = assign->getOpcode() == clang::BO_Assign && refersTo(assign->getLHS(), var);
-    std::optional<int64_t> by = step(loop->getInc(), var);
-    if (!starts || !by || writesOutsideStep(loop, var)) return std::nullopt;
-    return conditionBound(loop->getCond(), var, *by == 1);
+    if (!starts || !steps(loop->getInc(), var) || writesOutsideStep(loop, var)) return std::nullopt;
+    return conditionBound(loop->getCond(), var);
   }
 
-  /// The positive constant @p inc raises @p var by, if it does.
-  std::optional<int64_t> step(const clang::Expr *inc, const clang::VarDecl *var) const {
+  /// True if @p inc raises @p var by a positive constant.
+  bool steps(const clang::Expr *inc, const clang::VarDecl *var) const {
     inc = stripped(inc);
-    if (const auto *unary = llvm::dyn_cast_or_null<clang::UnaryOperator>(inc)) {
-      if (!unary->isIncrementOp() || !refersTo(unary->getSubExpr(), var)) return std::nullopt;
-      return 1;
-    }
+    if (const auto *unary = llvm::dyn_cast_or_null<clang::UnaryOperator>(inc))
+      return unary->isIncrementOp() && refersTo(unary->getSubExpr(), var);
     const auto *binary = llvm::dyn_cast_or_null<clang::CompoundAssignOperator>(inc);
     if (!binary || binary->getOpcode() != clang::BO_AddAssign || !refersTo(binary->getLHS(), var))
-      return std::nullopt;
+      return false;
     std::optional<int64_t> by = constant(binary->getRHS());
-    return by && *by > 0 ? by : std::nullopt;
+    return by && *by > 0;
   }
 
   /// True if @p var is written or has its address taken anywhere in @p loop but its step.
@@ -246,27 +233,19 @@ private:
     return finder.found;
   }
 
-  /// The largest value @p var takes while @p cond holds: the first @c && conjunct comparing @c var
-  /// against a bound with @c <, @c <= or, when @p unitStep (a larger step can skip it), @c !=.
-  std::optional<Term> conditionBound(const clang::Expr *cond, const clang::VarDecl *var,
-                                     bool unitStep) const {
+  /// The largest value @p var takes while @p cond holds: the first @c && conjunct of the form
+  /// @c var @c < or @c <= a bound.
+  std::optional<Term> conditionBound(const clang::Expr *cond, const clang::VarDecl *var) const {
     const auto *binary = llvm::dyn_cast_or_null<clang::BinaryOperator>(stripped(cond));
     if (!binary) return std::nullopt;
     clang::BinaryOperatorKind op = binary->getOpcode();
     if (op == clang::BO_LAnd) {
-      if (std::optional<Term> bound = conditionBound(binary->getLHS(), var, unitStep)) return bound;
-      return conditionBound(binary->getRHS(), var, unitStep);
+      if (std::optional<Term> bound = conditionBound(binary->getLHS(), var)) return bound;
+      return conditionBound(binary->getRHS(), var);
     }
-    const clang::Expr *limit = nullptr;
-    if (refersTo(binary->getLHS(), var)) {
-      limit = binary->getRHS();
-    } else if (refersTo(binary->getRHS(), var)) {
-      limit = binary->getLHS();
-      op = clang::BinaryOperator::reverseComparisonOp(op);
-    }
-    if (!limit || (op != clang::BO_LT && op != clang::BO_LE && (op != clang::BO_NE || !unitStep)))
+    if ((op != clang::BO_LT && op != clang::BO_LE) || !refersTo(binary->getLHS(), var))
       return std::nullopt;
-    std::optional<Term> bound = upper(limit, binary);
+    std::optional<Term> bound = upper(binary->getRHS(), binary);
     if (bound && op != clang::BO_LE) bound->offset -= 1;
     return bound;
   }

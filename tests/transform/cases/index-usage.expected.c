@@ -119,7 +119,7 @@ int alone(int n) {
 // A library length past the default grows the storage it touches.
 void padded(char *dst, const char *src, unsigned long n) { memcpy(dst, src, n + 20); }
 
-// A step past 1 can skip a != limit, so it bounds nothing.
+// Only < and <= limits bound a loop variable.
 int strided(int *a, int n) {
   int s = 0;
   for (int i = 0; i != n; i += 2) s += a[i];
