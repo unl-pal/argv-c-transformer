@@ -459,8 +459,9 @@ void LocalHeaderPP::InclusionDirective(clang::SourceLocation HashLoc, const clan
   }
 
   // A system include written inside a project-local header. Re-emitting it is
-  // over-inclusive but never wrong
-  if (!localTarget && isLocalHeaderLoc(_Mgr, HashLoc))
+  // over-inclusive but never wrong, except for compiler intrinsics, which verifiers can't parse;
+  // those come back only when a needed decl is declared there
+  if (!localTarget && isLocalHeaderLoc(_Mgr, HashLoc) && !FileName.ends_with("intrin.h"))
     _State->systemIncludes.insert(FileName.str());
 }
 

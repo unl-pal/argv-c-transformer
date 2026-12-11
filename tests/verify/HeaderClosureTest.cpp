@@ -268,6 +268,23 @@ TEST_F(HeaderClosureTest, LeadingByteOrderMarkIsDroppedBelowInsertedText) {
   EXPECT_EQ(filtered().find("\xEF\xBB\xBF"), std::string::npos) << filtered();
 }
 
+TEST_F(HeaderClosureTest, IntrinsicHeaderInLocalHeaderIsReEmittedOnlyWhenNeeded) {
+  writeRepoFile("simd.h", "#include <emmintrin.h>\n"
+                          "#define SCALE 4\n"
+                          "typedef __m128i lanes;\n");
+  writeRepoFile("plain.c", "#include \"simd.h\"\n"
+                           "int scaled(int n) { return n * SCALE; }\n");
+  writeRepoFile("vec.c", "#include \"simd.h\"\n"
+                         "int nonnull(lanes *v) { return v != 0; }\n");
+
+  std::string plain = runPipeline("plain.c", "scaled");
+
+  ASSERT_GE(benchmarks(), 1) << "benchmark discarded; filtered output was:\n" << filtered();
+  EXPECT_EQ(filtered().find("intrin.h"), std::string::npos) << filtered();
+  std::string vec = readFile(filterDir / "vec.c");
+  EXPECT_NE(vec.find("#include <emmintrin.h>"), std::string::npos) << vec;
+}
+
 TEST_F(HeaderClosureTest, SystemIncludeReachedThroughLocalHeaderIsReEmitted) {
   // An inlined decl can depend on a system type. size_t is reachable only via
   // types.h's own #include <stddef.h>, and that directive vanishes with the
