@@ -212,6 +212,62 @@ TEST_F(HeaderClosureTest, RecordWithTrailingDeclaratorIsEmittedOnce) {
   EXPECT_EQ(filtered().find("struct cfg { int n; }", first + 1), std::string::npos) << filtered();
 }
 
+TEST_F(HeaderClosureTest, NestedHeaderDeclsPrecedeTheParentDeclsAfterTheirInclude) {
+  // zlib's shape: zlib.h includes zconf.h, then declares prototypes using its typedefs. The
+  // nested file is entered later, so its raw offsets sort after the parent's.
+  writeRepoFile("zconf.h", "typedef unsigned long uLong;\n");
+  writeRepoFile("zlib.h", "#include \"zconf.h\"\n"
+                          "uLong adler32(uLong adler);\n");
+  writeRepoFile("adler.c", "#include \"zlib.h\"\n"
+                           "uLong step(uLong a) { return adler32(a) + 1; }\n");
+
+  runPipeline("adler.c", "step");
+
+  ASSERT_GE(benchmarks(), 1) << "benchmark discarded; filtered output was:\n" << filtered();
+  size_t typedefAt = filtered().find("typedef unsigned long uLong;");
+  size_t protoAt = filtered().find("uLong adler32(uLong adler);");
+  ASSERT_NE(typedefAt, std::string::npos) << filtered();
+  ASSERT_NE(protoAt, std::string::npos) << filtered();
+  EXPECT_LT(typedefAt, protoAt) << filtered();
+}
+
+TEST_F(HeaderClosureTest, LibraryBuiltinDeclaredInLocalHeaderKeepsItsReturnType) {
+  // The canonical declaration of a library builtin is clang's implicit one, which spans only the
+  // name.
+  writeRepoFile("mymath.h", "double sqrt(double);\n");
+  writeRepoFile("root.c", "#include \"mymath.h\"\n"
+                          "double root(double x) { double r = sqrt(x); return r + 1.0; }\n");
+
+  runPipeline("root.c", "root");
+
+  EXPECT_NE(filtered().find("double sqrt(double);"), std::string::npos) << filtered();
+}
+
+TEST_F(HeaderClosureTest, EnumeratorInHeaderFieldArrayBoundIsInlined) {
+  // The field's type only keeps the evaluated bound; KEX_MAX lives in its TypeLoc.
+  writeRepoFile("conf.h", "enum { KEX_DH, KEX_RSA, KEX_MAX };\n"
+                          "typedef struct Conf { int kexlist[KEX_MAX]; int n; } Conf;\n");
+  writeRepoFile("ssh.c", "#include \"conf.h\"\n"
+                         "int first_kex(Conf *c) { return c->kexlist[0] + c->n; }\n");
+
+  std::string out = runPipeline("ssh.c", "first_kex");
+
+  ASSERT_GE(benchmarks(), 1) << "benchmark discarded; filtered output was:\n" << filtered();
+  EXPECT_NE(out.find("KEX_MAX };"), std::string::npos) << out;
+}
+
+TEST_F(HeaderClosureTest, LeadingByteOrderMarkIsDroppedBelowInsertedText) {
+  writeRepoFile("sizes.h", "#define BUFSIZE 64\n");
+  writeRepoFile("bom.c",
+                "\xEF\xBB\xBF#include \"sizes.h\"\n"
+                "int first(int n) { char buf[BUFSIZE]; buf[0] = (char)n; return buf[0]; }\n");
+
+  std::string out = runPipeline("bom.c", "first");
+
+  ASSERT_GE(benchmarks(), 1) << "benchmark discarded; filtered output was:\n" << filtered();
+  EXPECT_EQ(filtered().find("\xEF\xBB\xBF"), std::string::npos) << filtered();
+}
+
 TEST_F(HeaderClosureTest, SystemIncludeReachedThroughLocalHeaderIsReEmitted) {
   // An inlined decl can depend on a system type. size_t is reachable only via
   // types.h's own #include <stddef.h>, and that directive vanishes with the
