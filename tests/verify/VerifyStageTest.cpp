@@ -486,6 +486,22 @@ TEST_F(VerifyStageTest, PlainSourceFallsBackToTrivialUnreachCall) {
       << yml;
 }
 
+TEST_F(VerifyStageTest, IntrinsicUseIsDiscarded) {
+  writeFile(filterDir / "simd.c", "#include <emmintrin.h>\n"
+                                  "int twice(int a) { return a + a; }\n");
+  writeFile(filterDir / "builtin.c",
+            "typedef double v2df __attribute__((__vector_size__(16)));\n"
+            "int mask(double a) { v2df v = {a, a}; return __builtin_ia32_movmskpd(v); }\n");
+  writeFile(filterDir / "plain.c", "int thrice(int a) { return a * 3; }\n");
+
+  int count = transformAndVerify();
+
+  EXPECT_EQ(count, 1);
+  EXPECT_FALSE(fs::exists(benchmarkDir / "simd__twice.yml"));
+  EXPECT_FALSE(fs::exists(benchmarkDir / "builtin__mask.yml"));
+  EXPECT_TRUE(fs::exists(benchmarkDir / "plain__thrice.yml"));
+}
+
 TEST_F(VerifyStageTest, PropertiesFollowTheHarnessedFunctionOnly) {
   // Both bodies are in both benchmarks, but only the harnessed one runs, so
   // spin's loop must not put termination on scale's task. spin's loop must
