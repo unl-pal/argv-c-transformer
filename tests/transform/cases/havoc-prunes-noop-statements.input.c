@@ -32,3 +32,15 @@ void all_logging(int n) {
   if (n)
     log_step();
 }
+
+/* Vacuous, but its text holds the #ifdef and #else of a conditional whose
+ * #endif lies outside it: erasing it would orphan the #endif, so it stays. */
+int conditional(int n) {
+  if (n > 2)
+#ifdef VERBOSE
+    log_step();
+#else
+    log_other();
+#endif
+  return n;
+}

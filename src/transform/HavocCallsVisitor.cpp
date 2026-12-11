@@ -239,6 +239,16 @@ std::string locString(clang::SourceManager &mgr, clang::SourceLocation loc) {
   return std::string(presumed.getFilename()) + ":" + std::to_string(presumed.getLine());
 }
 
+/** @brief True if `S`'s text has a line that is a preprocessor directive. */
+bool spansDirective(const clang::Stmt *S, const clang::ASTContext &context) {
+  llvm::StringRef text =
+      clang::Lexer::getSourceText(clang::CharSourceRange::getTokenRange(S->getSourceRange()),
+                                  context.getSourceManager(), context.getLangOpts());
+  for (size_t nl = text.find('\n'); nl != llvm::StringRef::npos; nl = text.find('\n', nl + 1))
+    if (text.drop_front(nl + 1).ltrim(" \t").starts_with("#")) return true;
+  return false;
+}
+
 } // namespace
 
 // Anything not explicitly recognized is treated as side-effecting.
@@ -528,6 +538,8 @@ bool HavocCallsVisitor::computeNoOp(const clang::Stmt *S) const {
   clang::SourceLocation begin = S->getBeginLoc();
   if (begin.isMacroID() || !_C->getSourceManager().isInMainFile(begin))
     return false; // unrewritable, so never vacuous
+  // erasing it could take one half of an #if with it; braces keep a compound's balanced
+  if (!clang::isa<clang::CompoundStmt>(S) && spansDirective(S, *_C)) return false;
 
   // pure AND contains our own rewrite - never an author's own dead code
   if (const auto *E = clang::dyn_cast<clang::Expr>(S))

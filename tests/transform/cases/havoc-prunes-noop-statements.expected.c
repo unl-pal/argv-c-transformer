@@ -31,12 +31,27 @@ int outer_counter(int n) {
 /* Body collapses entirely to no-ops: stripped to `;` and not harnessed. */
 
 
+/* Vacuous, but its text holds the #ifdef and #else of a conditional whose
+ * #endif lies outside it: erasing it would orphan the #endif, so it stays. */
+int conditional(int n) {
+  if (n > 2)
+#ifdef VERBOSE
+    log_step();
+#else
+    ;
+#endif
+  return n;
+}
+
 int main(void) {
   {
     busy(__VERIFIER_nondet_int());
   }
   {
     outer_counter(__VERIFIER_nondet_int());
+  }
+  {
+    conditional(__VERIFIER_nondet_int());
   }
   if (0) reach_error();
   return 0;
