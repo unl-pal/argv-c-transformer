@@ -316,6 +316,12 @@ void Verifier::writeBenchmarkTask(
 
   std::string inputFile = cPath.stem().string() + ".i";
   std::vector<BenchmarkProperty> properties = selectProperties(counts);
+  bool trivial = properties.empty();
+  if (trivial) { // main's `if (0) reach_error();` stub makes unreach-call trivially true
+    properties.push_back({"../properties/unreach-call.prp", true});
+    debugLog(1, "[verify] WARN: no properties selected, using trivial unreach-call for " +
+                    cPath.string());
+  }
 
   std::ofstream out(ymlPath);
   if (!out) {
@@ -327,21 +333,19 @@ void Verifier::writeBenchmarkTask(
       << "\n"
       << "input_files: '" << inputFile << "'\n"
       << "\n";
-  if (properties.empty()) {
-    out << "properties: []\n";
-  } else {
-    out << "properties:\n";
-    for (const BenchmarkProperty &prop : properties) {
-      out << "  - property_file: " << prop.propertyFile << "\n"
-          << "    expected_verdict: " << (prop.expectedVerdict ? "true" : "false") << "\n";
-    }
+  if (trivial)
+    out << "# No property selected from the code; unreach-call holds trivially via main's\n"
+        << "# `if (0) reach_error();` stub.\n";
+  out << "properties:\n";
+  for (const BenchmarkProperty &prop : properties) {
+    out << "  - property_file: " << prop.propertyFile << "\n"
+        << "    expected_verdict: " << (prop.expectedVerdict ? "true" : "false") << "\n";
   }
   out << "\n"
       << "options:\n"
       << "  language: C\n"
       << "  language_version: " << languageStandard << "\n"
       << "  data_model: LP64\n";
-  if (properties.empty()) debugLog(1, "[verify] WARN: no properties found for " + cPath.string());
 }
 
 namespace {

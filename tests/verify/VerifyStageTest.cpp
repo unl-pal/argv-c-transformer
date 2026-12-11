@@ -458,9 +458,9 @@ TEST_F(VerifyStageTest, ArithmeticOnlySourceGetsOverflowNotTermination) {
   EXPECT_EQ(yml.find("termination.prp"), std::string::npos);
 }
 
-TEST_F(VerifyStageTest, PlainSourceGetsNoProperties) {
-  // No loop, no binary/unary arithmetic operator anywhere: neither property
-  // should be selected, and the benchmark should still be produced.
+TEST_F(VerifyStageTest, PlainSourceFallsBackToTrivialUnreachCall) {
+  // No loop, no arithmetic, no memory access: only main's `if (0) reach_error();`
+  // stub is left to check, so unreach-call is attached as trivially true.
   writeFile(filterDir / "flat.c", "int identity(int a) { return a; }\n");
 
   int count = transformAndVerify();
@@ -470,7 +470,11 @@ TEST_F(VerifyStageTest, PlainSourceGetsNoProperties) {
   std::string yml = readFile(benchmarkDir / "flat__identity.yml");
   EXPECT_EQ(yml.find("termination.prp"), std::string::npos);
   EXPECT_EQ(yml.find("no-overflow.prp"), std::string::npos);
-  EXPECT_NE(yml.find("properties: []\n"), std::string::npos);
+  EXPECT_NE(yml.find("# No property selected"), std::string::npos) << yml;
+  EXPECT_NE(yml.find("  - property_file: ../properties/unreach-call.prp\n"
+                     "    expected_verdict: true\n"),
+            std::string::npos)
+      << yml;
 }
 
 TEST_F(VerifyStageTest, PropertiesFollowTheHarnessedFunctionOnly) {
