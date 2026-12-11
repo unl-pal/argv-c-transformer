@@ -261,21 +261,28 @@ inline const std::optional<std::string> &getResourceDir() {
  *
  * @param filePath        Path to the C source file to process.
  * @param resourceDir     Value from {@code getResourceDir}.
- * @param extraIncludeDirs Directories to add as -I search paths (e.g. from
+ * @param extraIncludeDirs Directories to add as -iquote search paths (e.g. from
  *                         {@code collectLocalIncludeDirs}), so quoted
  *                         #includes the preprocessor's default search
  *                         (current file's directory, then system paths)
- *                         wouldn't otherwise find can still resolve.
+ *                         wouldn't otherwise find can still resolve. Quote-only,
+ *                         so a project header never shadows an angled system one.
  * @return Argument vector for {@code CommonOptionsParser::create}.
  */
 inline std::vector<std::string>
 buildClangArgs(const std::string &filePath, const std::string &resourceDir,
                const std::vector<std::string> &extraIncludeDirs = {}) {
   std::vector<std::string> args = {
-      "clang", filePath, "--", "-xc", "-resource-dir=" + resourceDir, "-fparse-all-comments",
+      "clang",
+      filePath,
+      "--",
+      "-xc",
+      "-resource-dir=" + resourceDir,
+      "-fparse-all-comments",
+      "-fno-caret-diagnostics", // also stops clang printing "N errors generated."
   };
   for (const std::string &dir : extraIncludeDirs)
-    args.push_back("-I" + dir);
+    args.push_back("-iquote" + dir);
   std::vector<std::string> sysroot = sysrootArgs();
   args.insert(args.end(), sysroot.begin(), sysroot.end());
   return args;
@@ -308,14 +315,14 @@ inline std::vector<const char *> toArgv(const std::vector<std::string> &args) {
  *
  * @param filePath        Path to the C source file to process.
  * @param factory         Factory producing the FrontendAction to run.
- * @param extraIncludeDirs Directories to add as -I search paths; see {@code buildClangArgs}.
+ * @param extraIncludeDirs Directories to add as -iquote search paths; see {@code buildClangArgs}.
  * @return true if the tool ran; false if setup failed (no resource dir, unparsable options).
  */
 inline bool runToolOnFile(const std::string &filePath,
                           clang::tooling::FrontendActionFactory &factory,
                           const std::vector<std::string> &extraIncludeDirs = {}) {
   static llvm::cl::OptionCategory toolCategory("argv-c-transformer");
-  clang::IgnoringDiagConsumer diagConsumer;
+  clang::DiagnosticConsumer diagConsumer; // prints nothing, but counts errors for tool.run's result
 
   std::optional<std::string> resourceDir = getResourceDir();
   if (!resourceDir) {
@@ -339,6 +346,7 @@ inline bool runToolOnFile(const std::string &filePath,
   clang::tooling::ClangTool tool(optionsParser.getCompilations(),
                                  optionsParser.getSourcePathList());
   tool.setDiagnosticConsumer(&diagConsumer);
+  tool.setPrintErrorMessage(false); // logged below instead
   try {
     if (tool.run(&factory) != 0)
       debugLog(1, "Clang tool reported errors while processing: " + filePath);
