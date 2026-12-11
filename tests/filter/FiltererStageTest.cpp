@@ -182,6 +182,27 @@ TEST_F(FiltererStageTest, StripsFunctionFailingComplexityThreshold) {
   EXPECT_EQ(out.find("return x + 1;"), std::string::npos) << out;
 }
 
+TEST_F(FiltererStageTest, StrippedKnrDefinitionBecomesAnOldStyleDeclaration) {
+  // An identifier list and its parameter declarations are only legal before a body.
+  writeConfig("ForLoops = 1,9999\n");
+  writeFile(databaseDir / "knr.c", "int loopy(int n) {\n"
+                                   "  int s = 0;\n"
+                                   "  for (int i = 0; i < n; i++) s += i;\n"
+                                   "  return s;\n"
+                                   "}\n"
+                                   "int plain(x, y)\n"
+                                   "int x;\n"
+                                   "int y;\n"
+                                   "{ return x + y; }\n");
+
+  Filterer f(configPath.string());
+  f.run();
+
+  std::string out = readFile(filterDir / "knr.c");
+  EXPECT_NE(out.find("int plain();"), std::string::npos) << out;
+  EXPECT_EQ(out.find("int x;"), std::string::npos) << out;
+}
+
 // filterDir resolving to databaseDir is a misconfiguration, not a supported
 // mode - run() must refuse it loudly rather than silently declining every
 // file (which would look like a clean run that happened to filter nothing).

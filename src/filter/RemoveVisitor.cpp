@@ -4,6 +4,8 @@
 
 #include "include/RemoveVisitor.hpp"
 
+#include "BodyStrip.hpp"
+
 #include <clang/AST/Stmt.h>
 
 RemoveVisitor::RemoveVisitor(clang::Rewriter &rewriter,
@@ -11,14 +13,12 @@ RemoveVisitor::RemoveVisitor(clang::Rewriter &rewriter,
     : _Mgr(rewriter.getSourceMgr()), _Rewriter(rewriter), _ToRemove(toRemove) {}
 
 bool RemoveVisitor::VisitFunctionDecl(clang::FunctionDecl *D) {
-  // Macro-expanded locations are not writable by the Rewriter
-  if (!_Mgr.isInMainFile(D->getLocation()) || D->getLocation().isMacroID()) return true;
+  if (!_Mgr.isInMainFile(D->getLocation())) return true;
 
-  if (D->doesThisDeclarationHaveABody()) {
+  if (D->doesThisDeclarationHaveABody() && !bodyIsMacroExpanded(D)) {
     for (const std::string &name : *_ToRemove) {
       if (name == D->getNameAsString()) {
-        clang::SourceRange bodyRange = D->getBody()->getSourceRange();
-        if (bodyRange.isValid()) _Rewriter.ReplaceText(bodyRange, ";");
+        stripBody(_Rewriter, D);
         break;
       }
     }

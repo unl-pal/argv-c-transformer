@@ -5,6 +5,7 @@
 #include "HavocCallsConsumer.hpp"
 #include "HavocCallsVisitor.hpp"
 
+#include "BodyStrip.hpp"
 #include "DebugLog.hpp"
 
 #include <clang/AST/ASTContext.h>
@@ -33,15 +34,13 @@ void HavocCallsConsumer::HandleTranslationUnit(clang::ASTContext &Context) {
     if (!func || !mgr.isInMainFile(func->getLocation())) continue;
     if (!func->doesThisDeclarationHaveABody())
       continue; // an alias/ifunc decl is a bodiless definition
-    bool macroDefined = func->getLocation().isMacroID();
+    bool macroDefined = bodyIsMacroExpanded(func);
     bool tainted = Visitor.tainted().count(func) != 0;
     if (!tainted && (macroDefined || !Visitor.isNoOp(func->getBody()))) continue;
     debugLog(2, "[transform] " + func->getNameAsString() +
                     (tainted ? " contains an unhavockable call; discarded"
                              : " body collapsed entirely to no-ops"));
-    clang::SourceRange bodyRange = func->getBody()->getSourceRange();
-    if (bodyRange.isValid() && !macroDefined) // a macro-expanded body can't be rewritten
-      _Rewriter.ReplaceText(bodyRange, ";");
+    if (!macroDefined) stripBody(_Rewriter, func); // a macro-expanded body can't be rewritten
     _DiscardedFunctions->insert(func->getNameAsString());
   }
 }
