@@ -393,9 +393,10 @@ by structural signal:
 `writeBenchmarkTask` then emits the `.yml`: each selected property as an
 `expected_verdict: true` block (a generated benchmark is never a deliberately-planted-bug
 one, so every selected property is asserted to hold), pointing at `../properties/<name>.prp`
-relative to `benchmarkDir`. An empty property list still produces a valid `.yml` (`properties:
-[]`) but logs a warning, since a benchmark nothing was selected for is unlikely to be useful
-to a verifier run.
+relative to `benchmarkDir`. When no signal selects anything, `unreach-call.prp` is attached
+anyway: every generated `main` ends with `if (0) reach_error();`, so the property is trivially
+true and the task still has something to check. Such a `.yml` carries a comment saying so,
+and verify logs a warning naming the benchmark.
 
 ### One Benchmark per Harnessed Function
 

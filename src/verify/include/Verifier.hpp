@@ -153,11 +153,10 @@ public:
   /**
    * @brief Returns the set of verification properties for a benchmark.
    *
-   * Currently a fixed set (termination + no-overflow) for every file, ignoring
-   * counts; the hook for future AST-driven property selection.
+   * Picks properties from structural signals in @p counts.
    *
    * @param counts Per-function counts from the verify pass over the final source.
-   * @return Vector of properties to include in the task .yml.
+   * @return Properties for the task .yml; empty when no signal applies.
    */
   std::vector<BenchmarkProperty>
   selectProperties(const std::unordered_map<std::string, CountingVisitor::attributes> &counts);
@@ -166,7 +165,9 @@ public:
    * @brief Writes an SV-Comp .yml task definition alongside the benchmark .c file.
    *
    * The task file references the preprocessed {@code .i} form of the input.
-   * Properties are selected via {@code selectProperties()}.
+   * Properties are selected via {@code selectProperties()}; when it selects none, a
+   * trivially-true unreach-call is attached (backed by main's `if (0) reach_error();`
+   * stub), marked with a comment in the .yml and a warning.
    *
    * @param cPath            Path to the finalized .c benchmark file.
    * @param counts           Per-function counts, forwarded to selectProperties.
