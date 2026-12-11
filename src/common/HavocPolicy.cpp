@@ -63,10 +63,16 @@ bool isSizedPointee(clang::QualType pointee, const clang::SourceManager &mgr) {
 }
 
 /**
- * @brief False if @p type bottoms out in an anonymous tag with no typedef,
- * which has no spelling for a storage declaration or cast.
+ * @brief False if @p type bottoms out in an anonymous tag with no typedef, or in a
+ * compiler-internal tag (va_list's `__va_list_tag`), which has no spelling for a
+ * storage declaration or cast.
  */
 bool isSpellable(clang::QualType type) {
+  clang::QualType base = type.getCanonicalType();
+  while (base->isAnyPointerType() || base->isArrayType())
+    base = base->isAnyPointerType() ? base->getPointeeType()
+                                    : base->getAsArrayTypeUnsafe()->getElementType();
+  if (const clang::TagDecl *tag = base->getAsTagDecl(); tag && tag->isImplicit()) return false;
   while (!type->getAs<clang::TypedefType>()) {
     if (type->isAnyPointerType()) type = type->getPointeeType();
     else if (const clang::ArrayType *array = type->getAsArrayTypeUnsafe())
