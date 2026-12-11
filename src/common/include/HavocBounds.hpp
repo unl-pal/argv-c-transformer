@@ -22,8 +22,11 @@ struct HavocBounds {
   /** Pointer levels given storage of their own; 0 bulk-fills typed storage, leaving pointers inside
    * it nondet bytes. */
   unsigned pointerDepth = 1;
-  /** Bound integer params of a pointer-taking function to [0, arrayElems] via abort(). */
+  /** Bound integer params that index a pointer param to that pointer's storage via abort(). */
   bool clampIntegers = true;
+  /** Also clamp integer params that index a constant-size array (local, global or field) to its
+   * length. Ignored without clampIntegers. */
+  bool clampFixedArrays = true;
   /** Fill each scalar field with its typed nondet where one exists; false bulk-fills with
    * nondet_memory. Ignored at pointerDepth 0, which always bulk-fills. */
   bool fieldwise = true;
