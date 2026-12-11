@@ -248,6 +248,8 @@ std::optional<std::string> Verifier::checkCompilable(std::filesystem::path path)
     if (standard[0] == 'c') { // Clang 21+ files case ranges under C2y, not GNU
       args.push_back("-Werror=gnu");
       args.push_back("-Werror=c2y-extensions");
+    } else { // GNU C allows an empty variadic argument; clang flags it even under gnu23
+      args.push_back("-Wno-variadic-macro-arguments-omitted");
     }
     diagnostics.clear();
     return runFrontendActionCheckingErrors(path.string(), args, *factory, &diagnostics);
