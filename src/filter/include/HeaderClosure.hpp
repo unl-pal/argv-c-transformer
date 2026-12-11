@@ -30,8 +30,8 @@
 
 /** @brief One macro defined in a project-local header, captured verbatim. */
 struct MacroRecord {
-  std::string text;   // definition
-  unsigned order = 0; // Raw SourceLocation to restore source order
+  std::string text;            // definition
+  clang::SourceLocation order; // definition site, to restore translation-unit order
 };
 
 /**

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "HeaderClosure.hpp"
+#include "BodyStrip.hpp"
 #include "DebugLog.hpp"
 #include "StdHeaders.hpp"
 
@@ -84,8 +85,7 @@ public:
     // get a record's actual definition
     if (const auto *record = llvm::dyn_cast<clang::RecordDecl>(decl))
       if (const clang::RecordDecl *def = record->getDefinition()) decl = def;
-    if (const auto *func = llvm::dyn_cast<clang::FunctionDecl>(decl))
-      decl = func->getCanonicalDecl();
+    if (const auto *func = llvm::dyn_cast<clang::FunctionDecl>(decl)) decl = firstWritten(func);
 
     if (!_SeenDecls.insert(decl).second) return;
 
@@ -104,6 +104,18 @@ public:
   }
 
 private:
+  /** @brief The earliest written declaration of @p func; a library builtin's canonical one is
+   * clang's implicit declaration, whose range is only the name. */
+  const clang::FunctionDecl *firstWritten(const clang::FunctionDecl *func) const {
+    const clang::FunctionDecl *first = func->getCanonicalDecl();
+    for (const clang::FunctionDecl *redecl : func->redecls())
+      if (!redecl->isImplicit() &&
+          (first->isImplicit() ||
+           _Mgr.isBeforeInTranslationUnit(redecl->getLocation(), first->getLocation())))
+        first = redecl;
+    return first;
+  }
+
   /** @brief A system-header redeclaration of typedef `decl`, or null if it has none. */
   const clang::Decl *systemRedecl(const clang::Decl *decl) const {
     if (!llvm::isa<clang::TypedefNameDecl>(decl)) return nullptr;
@@ -115,9 +127,12 @@ private:
   void recurse(const clang::Decl *decl) {
     if (const auto *typedefDecl = llvm::dyn_cast<clang::TypedefNameDecl>(decl)) {
       addType(typedefDecl->getUnderlyingType());
+      addTypeLoc(typedefDecl->getTypeSourceInfo());
     } else if (const auto *record = llvm::dyn_cast<clang::RecordDecl>(decl)) {
-      for (const clang::FieldDecl *field : record->fields())
+      for (const clang::FieldDecl *field : record->fields()) {
         addType(field->getType());
+        addTypeLoc(field->getTypeSourceInfo());
+      }
     } else if (const auto *enumDecl = llvm::dyn_cast<clang::EnumDecl>(decl)) {
       for (const clang::EnumConstantDecl *constant : enumDecl->enumerators())
         if (const clang::Expr *init = constant->getInitExpr())
@@ -125,10 +140,13 @@ private:
     } else if (const auto *func = llvm::dyn_cast<clang::FunctionDecl>(decl)) {
       // prototype only because we don't re-emit the body
       addType(func->getReturnType());
-      for (const clang::ParmVarDecl *parm : func->parameters())
+      for (const clang::ParmVarDecl *parm : func->parameters()) {
         addType(parm->getOriginalType());
+        addTypeLoc(parm->getTypeSourceInfo());
+      }
     } else if (const auto *var = llvm::dyn_cast<clang::VarDecl>(decl)) {
       addType(var->getType());
+      addTypeLoc(var->getTypeSourceInfo());
       if (const clang::Expr *init = var->getInit()) TraverseStmt(const_cast<clang::Expr *>(init));
     } else if (const auto *field = llvm::dyn_cast<clang::FieldDecl>(decl)) {
       addDecl(field->getParent());
@@ -136,6 +154,12 @@ private:
     } else if (const auto *constant = llvm::dyn_cast<clang::EnumConstantDecl>(decl)) {
       addDecl(llvm::dyn_cast<clang::Decl>(constant->getDeclContext()));
     }
+  }
+
+  /** @brief Visits a declarator's written type, reaching what its `QualType` folds away (an
+   * enumerator or sizeof in an array bound). */
+  void addTypeLoc(const clang::TypeSourceInfo *info) {
+    if (info) TraverseTypeLoc(info->getTypeLoc());
   }
 
   void addType(clang::QualType type) {
@@ -184,8 +208,8 @@ private:
 
 /** @brief One declaration rendered to text, keyed by its span for ordering and overlap checks. */
 struct EmittedDecl {
-  unsigned begin = 0;
-  unsigned end = 0;
+  clang::SourceLocation begin;
+  clang::SourceLocation end;
   std::string text;
 };
 
@@ -271,8 +295,8 @@ std::optional<EmittedDecl> renderDecl(const clang::Decl *decl, const clang::Sour
   if (body.back() != ';') body += ";";
 
   EmittedDecl emitted;
-  emitted.begin = chars.getBegin().getRawEncoding();
-  emitted.end = chars.getEnd().getRawEncoding();
+  emitted.begin = chars.getBegin();
+  emitted.end = chars.getEnd();
   emitted.text = body;
   return emitted;
 }
@@ -458,7 +482,7 @@ void LocalHeaderPP::MacroDefined(const clang::Token &MacroNameTok,
 
   MacroRecord record;
   record.text = "#define " + text.str();
-  record.order = defLoc.getRawEncoding();
+  record.order = defLoc;
   _State->localMacros[id->getName().str()] = std::move(record);
 }
 
@@ -506,7 +530,7 @@ void HeaderClosureConsumer::HandleTranslationUnit(clang::ASTContext &context) {
     if (!func->doesThisDeclarationHaveABody() || !func->getBody()) continue;
     // RemoveVisitor can't strip a macro-expanded body, so a rejected one still ships and needs its
     // deps
-    if (!rejected.count(func->getNameAsString()) || func->getLocation().isMacroID()) {
+    if (!rejected.count(func->getNameAsString()) || bodyIsMacroExpanded(func)) {
       collector.TraverseStmt(func->getBody());
       continue;
     }
@@ -537,18 +561,19 @@ void HeaderClosureConsumer::HandleTranslationUnit(clang::ASTContext &context) {
                             ";");
   }
 
-  // order declarations by their source location (tie break for overlapping decl types when same
-  // code range has multiple)
-  std::sort(emitted.begin(), emitted.end(), [](const EmittedDecl &a, const EmittedDecl &b) {
-    return a.begin != b.begin ? a.begin < b.begin : a.end > b.end;
+  // translation-unit order, not raw offsets: a nested header's offsets follow its parent's whole
+  // buffer. Ties (overlapping decls over one range) put the wider span first.
+  std::sort(emitted.begin(), emitted.end(), [&mgr](const EmittedDecl &a, const EmittedDecl &b) {
+    if (a.begin != b.begin) return mgr.isBeforeInTranslationUnit(a.begin, b.begin);
+    return mgr.isBeforeInTranslationUnit(b.end, a.end);
   });
 
   std::string declText;
-  unsigned lastRange = 0;
+  clang::SourceLocation lastRange;
   for (const EmittedDecl &decl : emitted) {
     // A "typedef struct { ... } X;" yields both a RecordDecl and a TypedefDecl
     // skip a typedef it its record was already emitted
-    if (decl.begin < lastRange) continue;
+    if (lastRange.isValid() && mgr.isBeforeInTranslationUnit(decl.begin, lastRange)) continue;
     lastRange = decl.end;
     declText += decl.text + "\n";
   }
@@ -590,8 +615,9 @@ void HeaderClosureConsumer::HandleTranslationUnit(clang::ASTContext &context) {
   std::vector<const MacroRecord *> macros;
   for (const std::string &name : neededMacros)
     macros.push_back(&_State->localMacros.at(name));
-  std::sort(macros.begin(), macros.end(),
-            [](const MacroRecord *a, const MacroRecord *b) { return a->order < b->order; });
+  std::sort(macros.begin(), macros.end(), [&mgr](const MacroRecord *a, const MacroRecord *b) {
+    return mgr.isBeforeInTranslationUnit(a->order, b->order);
+  });
 
   // --- system headers the closure still needs -----------------------------
   std::set<std::string> includes = _State->systemIncludes;

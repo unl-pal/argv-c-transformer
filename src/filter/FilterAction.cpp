@@ -49,7 +49,11 @@ FilterAction::CreateASTConsumer(clang::CompilerInstance &compiler, llvm::StringR
 }
 
 bool FilterAction::BeginSourceFileAction(clang::CompilerInstance &compiler) {
-  _Rewriter.setSourceMgr(compiler.getSourceManager(), compiler.getLangOpts());
+  clang::SourceManager &mgr = compiler.getSourceManager();
+  _Rewriter.setSourceMgr(mgr, compiler.getLangOpts());
+  clang::SourceLocation start = mgr.getLocForStartOfFile(mgr.getMainFileID());
+  if (mgr.getBufferData(mgr.getMainFileID()).starts_with("\xEF\xBB\xBF"))
+    _Rewriter.RemoveText(start, 3); // a UTF-8 BOM is only skipped at offset 0; text goes above it
   // Registered here rather than in CreateASTConsumer so no directive or macro
   // is lexed before the callback is listening.
   clang::Preprocessor &pp = compiler.getPreprocessor();
