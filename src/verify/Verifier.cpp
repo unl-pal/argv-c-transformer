@@ -39,6 +39,17 @@ static std::string provenanceComment(const std::string &marker) {
          argvCProjectUrl + "\n";
 }
 
+// x86 intrinsics are one compiler's builtins (<emmintrin.h> etc. are written in them), which
+// verifiers can't parse.
+static bool usesIntrinsics(const std::filesystem::path &path) {
+  static const std::regex include(R"(^[ \t]*#[ \t]*include[ \t]*[<"][^>"]*intrin\.h[>"])");
+  std::ifstream in(path);
+  for (std::string line; std::getline(in, line);)
+    if (line.find("__builtin_ia32_") != std::string::npos || std::regex_search(line, include))
+      return true;
+  return false;
+}
+
 Verifier::Verifier(std::string configFile, std::string inputPath) : configuration() {
   config = parsePipelineConfig(configFile);
   configuration.debugLevel = config.fileSettings.at("debugLevel");
@@ -77,6 +88,10 @@ bool Verifier::verifyFile(std::filesystem::path path) {
   }
   if (split.entries.empty()) {
     debugLog(1, "[verify] discarded (harness empty after re-check): " + path.string());
+    return false;
+  }
+  if (usesIntrinsics(path)) {
+    debugLog(1, "[verify] discarded (uses compiler intrinsics): " + path.string());
     return false;
   }
 
