@@ -355,11 +355,12 @@ void fillFieldwise(const std::vector<FieldFill> &fills, const std::string &name,
  * field when @c plan.fieldwiseFill is set, else in bulk), and assigns every
  * pointer field in every element, recursing into fields first.
  *
- * @param heap Declare @c name as a pointer to @c malloc'd storage instead; @p outer must be empty.
+ * @param kind @c Heap declares @c name as a pointer to @c malloc'd storage; @p outer must be empty.
  */
 void renderStorage(const PointerPlan &plan, const std::string &name,
                    const std::vector<std::string> &outer, const std::string &indent,
-                   std::string &out, bool heap = false) {
+                   std::string &out, StorageKind kind = StorageKind::Stack) {
+  bool heap = kind == StorageKind::Heap;
   std::string count = elementCount(plan);
   std::string element = plan.shape == PointerShape::Opaque
                             ? "unsigned char" // alignment potentially an issue
@@ -373,6 +374,8 @@ void renderStorage(const PointerPlan &plan, const std::string &name,
   else // appends an n-dimensional element's own bounds after ours
     elementType(plan).getUnqualifiedType().getAsStringInternal(decl, clang::LangOptions());
   if (heap) decl += " = malloc(" + bytes + ")";
+  else if (kind == StorageKind::Static)
+    decl = "static " + decl;
   out += indent + decl + ";\n";
   if (plan.shape == PointerShape::CString) return; // filled where it is referenced
 
@@ -388,7 +391,8 @@ void renderStorage(const PointerPlan &plan, const std::string &name,
     appendMemberAccess(field.path, lhs, loopDims);
 
     std::string storage = name + "_" + std::to_string(f);
-    renderStorage(field, storage, loopDims, indent, out);
+    renderStorage(field, storage, loopDims, indent, out,
+                  kind == StorageKind::Stack ? StorageKind::Stack : StorageKind::Static);
     std::string value = indexed(storage, loopDims.size());
     if (field.shape == PointerShape::CString)
       value = "__havoc_cstring_fill(" + value + ", __HAVOC_STR_MAX)";
@@ -446,12 +450,12 @@ PointerPlan planPointer(clang::QualType QT, const clang::SourceManager &mgr,
 
 PointerStorage renderPointerStorage(const PointerPlan &plan, const std::string &name,
                                     const std::string &castType, const std::string &indent,
-                                    bool heap) {
+                                    StorageKind kind) {
   PointerStorage out;
   if (!plan.viable) return out;
   if (plan.shape != PointerShape::Opaque && elementType(plan).isNull()) return out;
 
-  renderStorage(plan, name, {}, indent, out.decls, heap);
+  renderStorage(plan, name, {}, indent, out.decls, kind);
   if (plan.shape == PointerShape::CString) {
     out.arg = "__havoc_cstring_fill(" + name + ", " + elementCount(plan) + ")";
   } else if (plan.shape == PointerShape::Opaque) {

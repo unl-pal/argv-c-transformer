@@ -25,14 +25,21 @@ struct StoreTarget {
   bool operator==(const StoreTarget &) const = default;
 };
 
+/** A generated file-scope function standing in for one havocked pointer-returning call. */
+struct HavocHelper {
+  const clang::FunctionDecl *caller; ///< The function whose call it replaces.
+  std::string name;
+  std::string definition;
+  bool spelledInCaller; ///< False when the call was rewritten in a #define body outside caller.
+};
+
 /**
  * @brief Havocs every in-file function call so bodies become intraprocedural.
  *
  * Primitive returns -> {@code __VERIFIER_nondet_<type>()} inline; pointer
- * returns -> storage filled with {@code __VERIFIER_nondet_memory} (or,
- * for a C string, {@code __havoc_cstring_fill}), hoisted above the enclosing
- * statement (see {@code renderPointerStorage}); void and discarded pointer
- * returns dropped; aggregate returns left as-is. Dropped calls are marked
+ * returns -> a call to a generated {@code __havoc_ret<N>()} helper returning
+ * fresh storage (see {@code helpers}); void and discarded pointer
+ * returns dropped; aggregate returns rejected. Dropped calls are marked
  * no-op, and enclosing loops/branches that become side-effect-free no-ops are
  * pruned.
  */
@@ -125,6 +132,9 @@ public:
   /// return, or a non-viable pointer return) — never safe to keep.
   const std::set<const clang::FunctionDecl *> &tainted() const { return _Tainted; }
 
+  /// Helpers for havocked pointer calls, in traversal order; the consumer places them.
+  const std::vector<HavocHelper> &helpers() const { return _Helpers; }
+
 private:
   /**
    * @brief Erases a statement's text, at most once per statement.
@@ -176,22 +186,19 @@ private:
   void pruneIfNoOp(clang::Stmt *S, clang::SourceLocation keyLoc);
 
   /**
-   * @brief Havocs a pointer-returning call by hoisting storage above the
-   *        enclosing statement and substituting it for the call. The storage is
-   *        heap memory when the function frees the result (see resultIsFreed),
-   *        else stack.
-   *
-   * Storage (@ref renderPointerStorage) is emitted as statements before the
-   * call's enclosing statement, and the call is replaced by a reference to it.
-   * A call whose value is discarded is dropped like a void call; a call with
-   * no block to hoist into (not inside a compound statement) is left as-is.
+   * @brief Replaces a pointer-returning call with a call to a new helper that fills and returns
+   *        storage on every call: @c malloc'd when the function frees the result (see
+   *        resultIsFreed), else static. A call whose value is discarded is dropped like a void
+   *        call.
    *
    * @param E     The pointer-returning call.
    * @param plan  Its viable pointer plan.
+   * @param text  The call's rewritable spelling.
    * @param where Preformatted "file:line" for debug logging.
    * @return true to continue traversal.
    */
-  bool havocPointerReturn(clang::CallExpr *E, const PointerPlan &plan, const std::string &where);
+  bool havocPointerReturn(clang::CallExpr *E, const PointerPlan &plan, clang::CharSourceRange text,
+                          const std::string &where);
 
   /**
    * @brief True if the variable or member that stores E's value is in its enclosing function's
@@ -206,19 +213,8 @@ private:
    */
   const std::vector<StoreTarget> &freedLvalues(const clang::FunctionDecl *func) const;
 
-  /**
-   * @brief The statement a pointer call's storage must be hoisted above.
-   *
-   * Walks parents to the nearest node that is a direct child of a compound
-   * statement. Sets @p discarded when the call is that statement's whole value
-   * (a bare expression statement), meaning the value is unused.
-   *
-   * @param E         The call to locate.
-   * @param discarded Out: true if the call's return value is unused.
-   * @return The enclosing statement, or nullptr if the call is not inside a
-   *         compound statement (no safe place to hoist).
-   */
-  const clang::Stmt *hoistAnchor(const clang::CallExpr *E, bool &discarded) const;
+  /// True if @p E is a whole statement of a compound statement, so its value is unused.
+  bool isDiscarded(const clang::CallExpr *E) const;
 
   /**
    * @brief The FunctionDecl containing E.
@@ -246,8 +242,9 @@ private:
   std::set<const clang::Stmt *> _ErasedStmts;
   /** Functions with an unhavockable call, per Mode::Reject. */
   std::set<const clang::FunctionDecl *> _Tainted;
-  /** Names every hoisted pointer-return stub across the TU, keeping them unique. */
+  /** Numbers every pointer-return helper across the TU, keeping them unique. */
   unsigned _StubCounter = 0;
+  std::vector<HavocHelper> _Helpers;
   /** File offsets of call text already replaced, so text spelled once but expanded often is
    * rewritten once. */
   std::set<unsigned> _RewrittenSpellings;

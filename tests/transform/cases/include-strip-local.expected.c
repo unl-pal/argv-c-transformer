@@ -7,9 +7,13 @@
 
 
 
+static char *__havoc_ret0(void) {
+  static char __hret0[__HAVOC_STR_MAX];
+  return __havoc_cstring_fill(__hret0, __HAVOC_STR_MAX);
+}
+
 int run(int n) {
-  char __hret0[__HAVOC_STR_MAX];
-  char *s = __havoc_cstring_fill(__hret0, __HAVOC_STR_MAX);
+  char *s = __havoc_ret0();
   return __VERIFIER_nondet_int() + s[0];
 }
 
