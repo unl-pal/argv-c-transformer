@@ -101,6 +101,13 @@ struct PointerStorage {
   std::string arg;
 };
 
+/// Where havocked storage lives.
+enum class StorageKind {
+  Stack,  ///< Automatic: valid only until its enclosing block ends.
+  Static, ///< Program lifetime, so a pointer to it may outlive the block it is declared in.
+  Heap,   ///< Top-level storage is @c malloc'd; nested storage is static.
+};
+
 /**
  * @brief Declares storage for a viable pointer plan and fills it with nondet
  * values, for use in statement position.
@@ -108,10 +115,8 @@ struct PointerStorage {
  * @param name     Unique local name for the storage; nested storage appends suffixes to it.
  * @param castType Cast applied only to the opaque byte buffer. Empty to omit.
  * @param indent   Leading whitespace for each emitted statement line.
- * @param heap     Allocate the top-level storage with @c malloc rather than on the stack; nested
- *                 storage stays on the stack.
  * @return The setup and argument; empty when the plan is not viable.
  */
 PointerStorage renderPointerStorage(const PointerPlan &plan, const std::string &name,
                                     const std::string &castType, const std::string &indent = "  ",
-                                    bool heap = false);
+                                    StorageKind kind = StorageKind::Stack);

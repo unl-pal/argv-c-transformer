@@ -405,7 +405,7 @@ TEST(RenderPointerStorage, PointerPastTheBoundRendersNothing) {
 
 TEST(RenderPointerStorage, HeapBulkFillSpellsSizeFromElementType) {
   auto p = planFirstParam("void f(long double *x) {}");
-  PointerStorage s = renderPointerStorage(p.plan, "__h0", "", "", true);
+  PointerStorage s = renderPointerStorage(p.plan, "__h0", "", "", StorageKind::Heap);
   EXPECT_EQ(s.arg, "__h0");
   EXPECT_EQ(s.decls,
             "long double *__h0 = malloc(sizeof(long double) * __HAVOC_ARRAY_ELEMS);\n"
@@ -414,25 +414,34 @@ TEST(RenderPointerStorage, HeapBulkFillSpellsSizeFromElementType) {
 
 TEST(RenderPointerStorage, HeapOpaqueAndCString) {
   auto opaque = planFirstParam("void f(void *p) {}");
-  PointerStorage o = renderPointerStorage(opaque.plan, "__h0", "void *", "", true);
+  PointerStorage o = renderPointerStorage(opaque.plan, "__h0", "void *", "", StorageKind::Heap);
   EXPECT_EQ(o.arg, "(void *)__h0");
   EXPECT_EQ(o.decls,
             "unsigned char *__h0 = malloc(sizeof(unsigned char) * __HAVOC_BLOCK_MAX);\n"
             "__VERIFIER_nondet_memory(__h0, sizeof(unsigned char) * __HAVOC_BLOCK_MAX);\n");
 
   auto str = planFirstParam("void f(const char *s) {}");
-  PointerStorage c = renderPointerStorage(str.plan, "__h0", "const char *", "", true);
+  PointerStorage c = renderPointerStorage(str.plan, "__h0", "const char *", "", StorageKind::Heap);
   EXPECT_EQ(c.arg, "__havoc_cstring_fill(__h0, __HAVOC_STR_MAX)");
   EXPECT_EQ(c.decls, "char *__h0 = malloc(sizeof(char) * __HAVOC_STR_MAX);\n");
 }
 
-TEST(RenderPointerStorage, HeapKeepsNestedStorageOnStack) {
+TEST(RenderPointerStorage, HeapMakesNestedStorageStatic) {
   auto p = planFirstParam("void f(char **argv) {}", 2);
-  PointerStorage s = renderPointerStorage(p.plan, "__h0", "char **", "", true);
+  PointerStorage s = renderPointerStorage(p.plan, "__h0", "char **", "", StorageKind::Heap);
   EXPECT_EQ(s.decls.substr(0, s.decls.find('\n')),
             "char **__h0 = malloc(sizeof(char *) * __HAVOC_ARRAY_ELEMS);");
-  EXPECT_NE(s.decls.find("char __h0_0[__HAVOC_ARRAY_ELEMS][__HAVOC_STR_MAX];"), std::string::npos);
+  EXPECT_NE(s.decls.find("static char __h0_0[__HAVOC_ARRAY_ELEMS][__HAVOC_STR_MAX];"),
+            std::string::npos);
   EXPECT_EQ(s.decls.find("sizeof(__h0)"), std::string::npos);
+}
+
+TEST(RenderPointerStorage, StaticAppliesToEveryLevel) {
+  auto p = planFirstParam("void f(char **argv) {}", 2);
+  PointerStorage s = renderPointerStorage(p.plan, "__h0", "char **", "", StorageKind::Static);
+  EXPECT_EQ(s.decls.substr(0, s.decls.find('\n')), "static char *__h0[__HAVOC_ARRAY_ELEMS];");
+  EXPECT_NE(s.decls.find("static char __h0_0[__HAVOC_ARRAY_ELEMS][__HAVOC_STR_MAX];"),
+            std::string::npos);
 }
 
 TEST(RenderPointerStorage, NestedRecordGetsARowPerElement) {

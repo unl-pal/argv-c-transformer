@@ -33,10 +33,14 @@ int first_arg(char **argv) { return argv[0][0]; }
 
 
 
-int via_return(void) {
-  struct Node __hret0[__HAVOC_ARRAY_ELEMS];
+static struct Node *__havoc_ret0(void) {
+  static struct Node __hret0[__HAVOC_ARRAY_ELEMS];
   __VERIFIER_nondet_memory(__hret0, sizeof(__hret0));
-  struct Node *n = __hret0;
+  return __hret0;
+}
+
+int via_return(void) {
+  struct Node *n = __havoc_ret0();
   return n->value;
 }
 
