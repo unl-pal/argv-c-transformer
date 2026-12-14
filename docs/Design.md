@@ -147,7 +147,7 @@ bulk-filled. Storage is on the stack, except for the freed pointer returns descr
 
 ### Pointer Depth
 
-`havocPointerDepth` (default 1) bounds how far pointers *inside* storage are initialized.
+`havocPointerDepth` (default 2) bounds how far pointers *inside* storage are initialized.
 Each one (a `T **` element, a record's pointer field) gets storage of its own, one row per
 parent element, assigned after the fill. A pointer past the bound makes the whole plan
 non-viable rather than being set to `0`, which would plant a NULL dereference; recursive

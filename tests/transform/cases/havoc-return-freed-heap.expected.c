@@ -125,6 +125,19 @@ int main(void) {
     in_condition();
   }
   {
+    struct Holder __h0[__HAVOC_ARRAY_ELEMS];
+    struct Buf __h0_0[__HAVOC_ARRAY_ELEMS][__HAVOC_ARRAY_ELEMS];
+    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0) {
+      for (int __i1 = 0; __i1 < __HAVOC_ARRAY_ELEMS; ++__i1) {
+        __h0_0[__i0][__i1].len = __VERIFIER_nondet_int();
+        __h0_0[__i0][__i1].cap = __VERIFIER_nondet_int();
+      }
+    }
+    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
+      __h0[__i0].buf = __h0_0[__i0];
+    field_arrow(__h0);
+  }
+  {
     grow(__VERIFIER_nondet_int());
   }
   {
