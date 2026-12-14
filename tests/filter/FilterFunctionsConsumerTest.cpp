@@ -228,16 +228,19 @@ TEST(FilterFunctionsConsumer, NonViablePointerParamStillRemoved) {
 }
 
 TEST(FilterFunctionsConsumer, PointerPastTheDepthBoundIsStripped) {
-  // At the default depth of 1, no pointer inside the storage can be initialized.
+  // At the default depth of 2, one pointer inside the storage is initialized, never a third
+  // level or a recursive type.
   auto r = runFilter(R"(
     int main(void) { return 0; }
     struct Node { int v; struct Node *next; };
     int walk(struct Node *n) { return n->v; }
     int count(char **argv) { return argv[0] != 0; }
+    int deep(char ***rows) { return rows[0][0] != 0; }
   )",
                      permissiveComplexityConfig(), permissiveFeatureConfig());
   EXPECT_TRUE(contains(*r.toRemove, "walk"));
-  EXPECT_TRUE(contains(*r.toRemove, "count"));
+  EXPECT_FALSE(contains(*r.toRemove, "count"));
+  EXPECT_TRUE(contains(*r.toRemove, "deep"));
 }
 
 // ---------------------------------------------------------------------------

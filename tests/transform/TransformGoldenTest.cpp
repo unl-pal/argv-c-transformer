@@ -33,7 +33,7 @@ namespace fs = std::filesystem;
 //                        generation -> verifier extern injection)
 //   <name>.expected.c  - the exact output the pipeline must produce
 //
-// A name ending in -depth<N> runs with havocPointerDepth N (default 1); one
+// A name ending in -depth<N> runs with havocPointerDepth N (default 2); one
 // ending in -bulk runs with havocFieldwise off; -fixed-off turns
 // clampFixedArrays off.
 //

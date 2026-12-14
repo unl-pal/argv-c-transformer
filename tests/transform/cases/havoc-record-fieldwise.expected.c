@@ -68,25 +68,40 @@ int main(void) {
     pick(__h1);
   }
   {
-    struct Tagged __h2[__HAVOC_ARRAY_ELEMS];
+    struct Shape __h2[__HAVOC_ARRAY_ELEMS];
     for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0) {
-      __h2[__i0].kind = __VERIFIER_nondet_int();
-      __VERIFIER_nondet_memory((void *)&__h2[__i0].as, sizeof(__h2[__i0].as));
+      __h2[__i0].color = __VERIFIER_nondet_uint();
+      __h2[__i0].flags = __VERIFIER_nondet_uint();
+      __h2[__i0].box.w = __VERIFIER_nondet_int();
+      __h2[__i0].box.h = __VERIFIER_nondet_int();
+      for (int __i1 = 0; __i1 < 2; ++__i1)
+        __h2[__i0].samples[__i1] = __VERIFIER_nondet_short();
     }
-    tagged(__h2);
+    char __h2_0[__HAVOC_ARRAY_ELEMS][__HAVOC_STR_MAX];
+    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
+      __h2[__i0].label = __havoc_cstring_fill(__h2_0[__i0], __HAVOC_STR_MAX);
+    shape_w(__h2);
   }
   {
-    struct Fixed __h3[__HAVOC_ARRAY_ELEMS];
+    struct Tagged __h3[__HAVOC_ARRAY_ELEMS];
     for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0) {
-      __VERIFIER_nondet_memory((void *)&__h3[__i0].id, sizeof(__h3[__i0].id));
-      __h3[__i0].value = __VERIFIER_nondet_int();
+      __h3[__i0].kind = __VERIFIER_nondet_int();
+      __VERIFIER_nondet_memory((void *)&__h3[__i0].as, sizeof(__h3[__i0].as));
     }
-    fixed(__h3);
+    tagged(__h3);
   }
   {
-    struct Wide __h4[__HAVOC_ARRAY_ELEMS];
-    __VERIFIER_nondet_memory(__h4, sizeof(__h4));
-    wide(__h4);
+    struct Fixed __h4[__HAVOC_ARRAY_ELEMS];
+    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0) {
+      __VERIFIER_nondet_memory((void *)&__h4[__i0].id, sizeof(__h4[__i0].id));
+      __h4[__i0].value = __VERIFIER_nondet_int();
+    }
+    fixed(__h4);
+  }
+  {
+    struct Wide __h5[__HAVOC_ARRAY_ELEMS];
+    __VERIFIER_nondet_memory(__h5, sizeof(__h5));
+    wide(__h5);
   }
   if (0) reach_error();
   return 0;
