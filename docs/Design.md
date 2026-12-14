@@ -70,7 +70,7 @@ marks a candidate for a setting.
 | A pointer inside storage points at storage of its own, up to the depth bound; past it the function is not harnessed | A NULL or dangling inner pointer | `havocPointerDepth` (0 leaves inner pointers as nondet bytes) |
 | `argc` is in range and each `argv` row is a terminated string of `__HAVOC_STR_MAX` bytes | Bugs at more or longer arguments | `havocArgcMin`, `havocArgcMax`, `havocStrMax` |
 | A havocked call returns valid storage, never NULL, and its writes to globals and pointer-free out-parameters are dropped (a call that would initialize a pointer through one is rejected) | Unhandled NULL returns; bugs that need the callee's side effects | none (see "Intraprocedural by Design") |
-| A havocked return the caller never frees owns no heap memory (it gets stack storage) | A callee that allocates a result its caller leaks | none (see "Memory Tracking") |
+| A havocked return the caller never frees owns no heap memory (it gets static storage) | A callee that allocates a result its caller leaks | none (see "Memory Tracking") |
 
 Two boundaries go the other way and stay covered: a function that frees its pointer
 parameter, or returns memory `main` discards, is reported, because the caller's half of
@@ -121,7 +121,7 @@ from parameter types or names. Each clamp is a caller assumption (see above).
 
 `planPointer` classifies every pointer or constant-array parameter/return into one
 `PointerShape` (`src/common/include/HavocPolicy.hpp`), and `renderPointerStorage` turns a
-viable plan into real stack storage for both a parameter or a hoisted return, so
+viable plan into real storage for both a parameter and a havocked return, so
 the two call sites can't drift:
 
 - **`CString`** : (`char*`/pointee is any character type) → `char b[__HAVOC_STR_MAX]`,
@@ -142,8 +142,8 @@ whatever indexing the callee does into it. With `havocFieldwise` (the default), 
 storage is filled with one typed `__VERIFIER_nondet_<type>()` per scalar element or field;
 with it off, or at `havocPointerDepth=0`, the whole block is filled by
 `__VERIFIER_nondet_memory`. `Opaque` storage, having no element type, is always
-bulk-filled. Storage is on the stack, except for the freed pointer returns described under
-"Memory Tracking" below.
+bulk-filled. A parameter's storage is on the stack; a havocked return's is static, or heap
+for the freed pointer returns described under "Memory Tracking" below.
 
 ### Pointer Depth
 
@@ -236,25 +236,42 @@ which `__VERIFIER_nondet_*` variant to use.
 When havocking a call that returns a pointer, a raw nondet pointer value cannot be used
 (dereferencing an arbitrary address is undefined behavior). Instead, `HavocCallsVisitor`
 runs the return type through the same `planPointer`/`renderPointerStorage` pair the
-harness uses for parameters (see "Pointer Shapes" above), hoisting a uniquely-named stack
-buffer declaration above the call's enclosing statement so it outlives the call, and
-replacing the call with a plain-C reference to that storage. The buffer is on the stack
-unless the function frees the result (see "Memory Tracking" below). A non-viable plan (a
-function pointer, or a pointer structure past `havocPointerDepth`) can't be havocked, so
-the call is rejected and its enclosing function discarded (see "Rejected Calls" below); a
-pointer return whose value is discarded is dropped.
+harness uses for parameters (see "Pointer Shapes" above) and renders it into a generated
+file-scope helper, `static T *__havoc_ret<N>(void)`, that fills its storage and returns
+it. The call is replaced by a call to the helper, so the only edit to the function itself
+is at its call sites, just as `helper()` becomes `__VERIFIER_nondet_int()`.
+
+- **Fresh on every call.** The fill runs each time the helper is called, so a call in a
+  loop or a `while` condition sees new values on each iteration.
+- **Static storage.** The storage outlives the helper, and the variable the result is
+  stored in, wherever that is declared. Sharing it between recursive activations is not a
+  concern, since every in-file call is havocked. When the function frees the result the
+  helper `malloc`s instead (see "Memory Tracking" below), once per call, so a free in a
+  loop is never a double free.
+- **Placement.** A helper goes directly before its function (above any comment attached
+  to it), where every file-scope type it names is already declared. A return type declared
+  inside a function has no file-scope spelling, so that call is rejected. A helper is
+  emitted only if its call survives: one whose call was pruned, or whose function was
+  discarded, is dropped.
+- **Anywhere a call can be.** A call inside a macro or a condition is replaced like any
+  other, by rewriting where its text is spelled.
+
+A non-viable plan (a function pointer, or a pointer structure past `havocPointerDepth`)
+can't be havocked, so the call is rejected and its enclosing function discarded (see
+"Rejected Calls" below); a pointer return whose value is discarded is dropped.
 
 ### Memory Tracking
 
-Pointer storage is on the stack, except where that would plant a memory error the input
-did not have. Hiding a real one is accepted for now.
+Pointer storage is on the stack (parameters) or static (returns), except where that would
+plant a memory error the input did not have. Hiding a real one is accepted for now.
 
 - **Freed returns get heap storage.** If the enclosing function passes a havocked return
   to library `free`/`realloc` (`HavocCallsVisitor::resultIsFreed`), stack storage would
-  make a correct free invalid, so the top-level storage is `malloc`'d instead. The check
+  make a correct free invalid, so the top-level storage is `malloc`'d instead (nested
+  storage stays static). The check
   follows the variable or member the result is stored in, and every lvalue it is copied
   into. Always using the heap would plant leaks (a callee returning a static buffer), so
-  every other return stays on the stack.
+  every other return stays static.
 - **Flow-insensitive, erring toward heap.** The check asks whether anything the result
   is ever copied into is freed, not whether the result reaches the free. Freeing it on
   some path means the callee returns owned memory, so a path that overwrites or drops
@@ -452,8 +469,7 @@ post-transform re-check.
   inside one is rewritten where its text is written — the whole macro use when the call
   is the entire expansion (`CHECK(v)`), the argument text (`MAX(helper(v), 3)`), or the
   `#define` body (which havocs every expansion). A call with no single contiguous spelling
-  (`#define WRAP(f) (f(1) + 1)`), or a pointer-returning call inside a macro (no statement
-  to hoist its storage above), is rejected and its enclosing function discarded, so a
+  (`#define WRAP(f) (f(1) + 1)`) is rejected and its enclosing function discarded, so a
   benchmark never silently stays interprocedural.
 - **K&R-style (old-style) declarations**: the pipeline assumes ANSI-prototyped function
   declarations throughout (parameter typing, the filter's parameter-type gate, and
