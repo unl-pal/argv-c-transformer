@@ -100,6 +100,23 @@ std::optional<clang::CharSourceRange> rewritableSpelling(const clang::CallExpr *
   return range;
 }
 
+// True if E passes the address of a writable object holding a pointer (`&p`, a decayed
+// `char *arr[N]`). Havocking E drops the callee's writes, leaving that pointer uninitialized.
+bool passesPointerHoldingObject(const clang::CallExpr *E, clang::ASTContext &C) {
+  for (const clang::Expr *arg : E->arguments()) {
+    const clang::Expr *inner = arg->IgnoreParenCasts(); // also strips array-to-pointer decay
+    clang::QualType object;
+    if (const auto *addrOf = llvm::dyn_cast<clang::UnaryOperator>(inner);
+        addrOf && addrOf->getOpcode() == clang::UO_AddrOf)
+      object = addrOf->getSubExpr()->getType();
+    else if (inner->getType()->isArrayType())
+      object = inner->getType();
+    if (object.isNull() || C.getBaseElementType(object).isConstQualified()) continue;
+    if (holdsPointer(object)) return true;
+  }
+  return false;
+}
+
 // Decides whether a call is havocked, and into what. nullopt leaves a genuine
 // library/verifier call alone; Mode::Reject also leaves the call's text alone
 // but marks it unhavockable, so the caller taints the enclosing function
@@ -127,6 +144,7 @@ std::optional<HavocAction> classifyCall(const clang::CallExpr *E, clang::ASTCont
       !(calleeType->isFunctionType() || calleeType->isFunctionPointerType() ||
         calleeType->isBlockPointerType()))
     return HavocAction{HavocAction::Mode::Reject, "", {}, {}};
+  if (passesPointerHoldingObject(E, C)) return HavocAction{HavocAction::Mode::Reject, "", {}, {}};
 
   clang::QualType returnType = E->getCallReturnType(C);
   if (returnType.isNull() || returnType.getTypePtrOrNull() == nullptr) return std::nullopt;
