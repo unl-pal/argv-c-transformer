@@ -109,10 +109,9 @@ bool addField(PointerPlan &parent, std::vector<const clang::FieldDecl *> path, c
   return true;
 }
 
-/**
- * @brief True if @p type, or any field reachable by value inside it, is a pointer.
- */
-bool holdsPointer(clang::QualType type, unsigned depth = 0) {
+} // namespace
+
+bool holdsPointer(clang::QualType type, unsigned depth) {
   while (const clang::ArrayType *array = type->getAsArrayTypeUnsafe())
     type = array->getElementType();
   if (type->isAnyPointerType()) return true;
@@ -124,6 +123,8 @@ bool holdsPointer(clang::QualType type, unsigned depth = 0) {
     if (holdsPointer(field->getType(), depth + 1)) return true;
   return false;
 }
+
+namespace {
 
 /**
  * @brief The nondet suffix a storage element or record field of @p type is

@@ -76,6 +76,9 @@ struct PointerPlan {
 PointerPlan planPointer(clang::QualType QT, const clang::SourceManager &mgr,
                         const HavocBounds &havoc);
 
+/// True if @p type, or any field reachable by value inside it, is a pointer.
+bool holdsPointer(clang::QualType type, unsigned depth = 0);
+
 /// @p plan's top-level element count when it is a literal (@c elems or a declared @c T[N]).
 std::optional<uint64_t> fixedElementCount(const PointerPlan &plan);
 

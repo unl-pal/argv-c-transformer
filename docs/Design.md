@@ -69,7 +69,7 @@ marks a candidate for a setting.
 | A guard does not exempt an index: `n < 2 ? a[n] : f(n)` still clamps `n` | Bugs on the unguarded side for out-of-range `n` | only by turning the clamp off (`clampIntegers`, `clampFixedArrays`) |
 | A pointer inside storage points at storage of its own, up to the depth bound; past it the function is not harnessed | A NULL or dangling inner pointer | `havocPointerDepth` (0 leaves inner pointers as nondet bytes) |
 | `argc` is in range and each `argv` row is a terminated string of `__HAVOC_STR_MAX` bytes | Bugs at more or longer arguments | `havocArgcMin`, `havocArgcMax`, `havocStrMax` |
-| A havocked call returns valid storage, never NULL, and its writes to globals and out-parameters are dropped | Unhandled NULL returns; bugs that need the callee's side effects | none (see "Intraprocedural by Design") |
+| A havocked call returns valid storage, never NULL, and its writes to globals and pointer-free out-parameters are dropped (a call that would initialize a pointer through one is rejected) | Unhandled NULL returns; bugs that need the callee's side effects | none (see "Intraprocedural by Design") |
 | A havocked return the caller never frees owns no heap memory (it gets stack storage) | A callee that allocates a result its caller leaks | none (see "Memory Tracking") |
 
 Two boundaries go the other way and stay covered: a function that frees its pointer
@@ -272,7 +272,12 @@ did not have. Hiding a real one is accepted for now.
 ### Rejected Calls
 
 A call whose return can't be havocked (aggregate/struct, or a non-viable pointer
-plan) is rejected: `classifyCall` returns `Reject` instead of `nullopt`.
+plan) is rejected: `classifyCall` returns `Reject` instead of `nullopt`. So is a
+call passed the address of a writable object that holds a pointer (`f(&p)`, a
+`struct` with a pointer member, a decayed `char *names[4]`): dropping the call
+drops the callee's write, leaving that pointer uninitialized, and a later
+dereference or `free` of it is a bug the input never had. Addresses of pointer-free
+objects are still havocked; their stale contents are just dropped side effects.
 `VisitCallExpr` walks up to the enclosing `FunctionDecl` and taints it;
 `HavocCallsConsumer` strips a tainted function to a bare declaration — same as a
 no-op collapse — and excludes it from the harness.
