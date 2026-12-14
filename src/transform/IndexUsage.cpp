@@ -272,7 +272,7 @@ private:
     clang::Expr::EvalResult result;
     if (!stripped(E)->EvaluateAsInt(result, _C)) return std::nullopt;
     const llvm::APSInt &value = result.Val.getInt();
-    if (value.getSignificantBits() > 63) return std::nullopt;
+    if (!value.isRepresentableByInt64() || value.getSignificantBits() > 63) return std::nullopt;
     return value.getExtValue();
   }
 
