@@ -59,7 +59,7 @@ struct PipelineConfig {
    */
   std::map<std::string, int> havoc = {
       {"havocArgcMin", 1},    {"havocArgcMax", 4},    {"havocStrMax", 16},
-      {"havocBlockMax", 128}, {"havocArrayElems", 8}, {"havocPointerDepth", 1},
+      {"havocBlockMax", 128}, {"havocArrayElems", 8}, {"havocPointerDepth", 2},
       {"clampIntegers", 1},   {"havocFieldwise", 1},  {"clampFixedArrays", 1},
   };
 

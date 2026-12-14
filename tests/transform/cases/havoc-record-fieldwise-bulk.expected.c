@@ -62,19 +62,27 @@ int main(void) {
     pick(__h1);
   }
   {
-    struct Tagged __h2[__HAVOC_ARRAY_ELEMS];
+    struct Shape __h2[__HAVOC_ARRAY_ELEMS];
     __VERIFIER_nondet_memory(__h2, sizeof(__h2));
-    tagged(__h2);
+    char __h2_0[__HAVOC_ARRAY_ELEMS][__HAVOC_STR_MAX];
+    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
+      __h2[__i0].label = __havoc_cstring_fill(__h2_0[__i0], __HAVOC_STR_MAX);
+    shape_w(__h2);
   }
   {
-    struct Fixed __h3[__HAVOC_ARRAY_ELEMS];
+    struct Tagged __h3[__HAVOC_ARRAY_ELEMS];
     __VERIFIER_nondet_memory(__h3, sizeof(__h3));
-    fixed(__h3);
+    tagged(__h3);
   }
   {
-    struct Wide __h4[__HAVOC_ARRAY_ELEMS];
+    struct Fixed __h4[__HAVOC_ARRAY_ELEMS];
     __VERIFIER_nondet_memory(__h4, sizeof(__h4));
-    wide(__h4);
+    fixed(__h4);
+  }
+  {
+    struct Wide __h5[__HAVOC_ARRAY_ELEMS];
+    __VERIFIER_nondet_memory(__h5, sizeof(__h5));
+    wide(__h5);
   }
   if (0) reach_error();
   return 0;
