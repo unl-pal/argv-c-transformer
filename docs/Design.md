@@ -68,6 +68,7 @@ marks a candidate for a setting.
 | An integer parameter that indexes a constant-size array stays inside it: `buf[n]` with `char buf[16]` gives `n < 16` | The classic overflow of the function's own buffer by an unchecked integer | `clampFixedArrays` |
 | A guard does not exempt an index: `n < 2 ? a[n] : f(n)` still clamps `n` | Bugs on the unguarded side for out-of-range `n` | only by turning the clamp off (`clampIntegers`, `clampFixedArrays`) |
 | A pointer inside storage points at storage of its own, up to the depth bound; past it the function is not harnessed | A NULL or dangling inner pointer | `havocPointerDepth` (0 leaves inner pointers as nondet bytes) |
+| An array of pointers ends in a NULL one past its counted elements, as `argv[argc]` does, so a walk to a NULL sentinel stops; integer clamps count only the elements before it | An off-by-one at index N that writes the slot or reads it without dereferencing (a dereference is still a NULL dereference) | `nullTerminatePointerArrays` |
 | `argc` is in range and each `argv` row is a terminated string of `__HAVOC_STR_MAX` bytes | Bugs at more or longer arguments | `havocArgcMin`, `havocArgcMax`, `havocStrMax` |
 | A havocked call returns valid storage, never NULL, and its writes to globals and pointer-free out-parameters are dropped (a call that would initialize a pointer through one is rejected) | Unhandled NULL returns; bugs that need the callee's side effects | none (see "Intraprocedural by Design") |
 | A havocked return the caller never frees owns no heap memory (it gets static storage) | A callee that allocates a result its caller leaks | none (see "Memory Tracking") |
@@ -154,6 +155,14 @@ non-viable rather than being set to `0`, which would plant a NULL dereference; r
 types are therefore never viable. Function-pointer fields, pointers inside unions, `const`
 pointer members and flexible array members are non-viable too. Depth 0 is the generic
 model: typed, bulk-filled storage whose inner pointers stay nondet.
+
+Storage whose elements are themselves pointers (a `char **`, at any level) has one more
+element, set to `0`, past the counted ones (`nullTerminatePointerArrays`, default on).
+It follows `argv[argc] == NULL`: code that walks to a NULL sentinel stops there, and code
+bounded by a count never reaches it, because integer clamps and `storageElementCount`
+count only the real elements. Without it every sentinel walk runs off the end, a bug no
+caller honouring the convention could trigger; putting the NULL inside the counted
+elements instead would plant a NULL dereference in every function that counts.
 
 A struct or union tag first named inside a parameter list (`void f(struct Rect *r)`) has
 *prototype scope*, invisible outside that declaration, so a harness cast to it would

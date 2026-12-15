@@ -262,6 +262,16 @@ void useBulkFill(PointerPlan &plan) {
     useBulkFill(field);
 }
 
+/**
+ * @brief Sets @c nullSlot on @p plan and every plan beneath it whose elements are pointers.
+ */
+void addNullSlots(PointerPlan &plan) {
+  plan.nullSlot = std::any_of(plan.fields.begin(), plan.fields.end(),
+                              [](const PointerPlan &field) { return field.path.empty(); });
+  for (PointerPlan &field : plan.fields)
+    addNullSlots(field);
+}
+
 std::string elementCount(const PointerPlan &plan) {
   return storageElementCount(plan, HavocBounds{}).spelling(); // spelling ignores the bounds
 }
@@ -362,14 +372,17 @@ void renderStorage(const PointerPlan &plan, const std::string &name,
                    std::string &out, StorageKind kind = StorageKind::Stack) {
   bool heap = kind == StorageKind::Heap;
   std::string count = elementCount(plan);
+  std::string allocated = plan.nullSlot ? count + " + 1" : count;
   std::string element = plan.shape == PointerShape::Opaque
                             ? "unsigned char" // alignment potentially an issue
                             : elementType(plan).getUnqualifiedType().getAsString();
-  std::string bytes = heap ? "sizeof(" + element + ") * " + count : "sizeof(" + name + ")";
+  std::string bytes =
+      heap ? "sizeof(" + element + ") * " + (plan.nullSlot ? "(" + allocated + ")" : count)
+           : "sizeof(" + name + ")";
   std::string decl = heap ? "*" + name : name;
   for (const std::string &dim : outer)
     decl += "[" + dim + "]";
-  if (!heap) decl += "[" + count + "]";
+  if (!heap) decl += "[" + allocated + "]";
   if (plan.shape == PointerShape::Opaque) decl = "unsigned char " + decl;
   else // appends an n-dimensional element's own bounds after ours
     elementType(plan).getUnqualifiedType().getAsStringInternal(decl, clang::LangOptions());
@@ -400,6 +413,8 @@ void renderStorage(const PointerPlan &plan, const std::string &name,
       value = "(" + field.type.getAsString() + ")" + value;
     emitLooped(lhs + " = " + value, loopDims, indent, out);
   }
+  if (plan.nullSlot)
+    emitLooped(indexed(name, outer.size()) + "[" + count + "] = 0", outer, indent, out);
 }
 
 } // namespace
@@ -445,6 +460,7 @@ PointerPlan planPointer(clang::QualType QT, const clang::SourceManager &mgr,
 
   plan.viable = classifyPointee(pointee, mgr, havoc.pointerDepth, plan);
   if (!havoc.fieldwise) useBulkFill(plan); // viability is unaffected; only the fill changes
+  if (havoc.nullTerminatePointerArrays) addNullSlots(plan);
   return plan;
 }
 

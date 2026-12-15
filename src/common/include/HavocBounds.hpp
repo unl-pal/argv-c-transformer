@@ -30,4 +30,8 @@ struct HavocBounds {
   /** Fill each scalar field with its typed nondet where one exists; false bulk-fills with
    * nondet_memory. Ignored at pointerDepth 0, which always bulk-fills. */
   bool fieldwise = true;
+  /** Give storage whose elements are pointers one more element, set to NULL, past the ones
+   * counted and clamped against, for code that walks to a NULL sentinel. Ignored at pointerDepth 0.
+   */
+  bool nullTerminatePointerArrays = true;
 };
