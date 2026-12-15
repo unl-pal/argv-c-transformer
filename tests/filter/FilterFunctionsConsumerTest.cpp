@@ -213,6 +213,24 @@ TEST(FilterFunctionsConsumer, PointerPastTheDepthBoundIsStripped) {
   EXPECT_TRUE(contains(*r.toRemove, "deep"));
 }
 
+TEST(FilterFunctionsConsumer, FunctionWithAnUnhavockableCallIsStripped) {
+  // The transform can't havoc an aggregate return or a call that would initialize a pointer
+  // through its argument, so the filter discards their callers; a plain call is havocked.
+  auto r = runFilter(R"(
+    struct point { int x, y; };
+    struct point make_point(void);
+    void fill(char **out);
+    int helper(int v);
+    int by_value(void) { return make_point().x; }
+    int out_param(void) { char *s; fill(&s); return s[0]; }
+    int plain(int v) { return helper(v) + 1; }
+  )",
+                     permissiveComplexityConfig(), permissiveFeatureConfig());
+  EXPECT_TRUE(contains(*r.toRemove, "by_value"));
+  EXPECT_TRUE(contains(*r.toRemove, "out_param"));
+  EXPECT_FALSE(contains(*r.toRemove, "plain"));
+}
+
 // ---------------------------------------------------------------------------
 // RemoveVisitor: does main's body actually get stripped once it's in
 // _ToRemove? (FilterFunctionsConsumer only decides; RemoveVisitor acts.)

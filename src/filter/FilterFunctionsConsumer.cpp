@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+#include "CallClassifier.hpp"
 #include "CountingVisitor.hpp"
 #include "DebugLog.hpp"
 #include "FilterFunctionsConsumer.hpp"
@@ -10,9 +11,38 @@
 
 #include <clang/AST/Decl.h>
 #include <clang/AST/DeclBase.h>
+#include <clang/AST/RecursiveASTVisitor.h>
 #include <clang/Basic/SourceManager.h>
 #include <llvm/Support/Casting.h>
 #include <unordered_map>
+
+namespace {
+
+// The first call in @p func the transform could not havoc, or null if every call can be.
+class UnhavockableCallFinder : public clang::RecursiveASTVisitor<UnhavockableCallFinder> {
+public:
+  UnhavockableCallFinder(clang::ASTContext &context, const HavocBounds &havoc)
+      : _Context(context), _Havoc(havoc) {}
+
+  const clang::CallExpr *find(const clang::FunctionDecl *func) {
+    TraverseStmt(func->getBody());
+    return _Found;
+  }
+
+  bool VisitCallExpr(clang::CallExpr *E) {
+    std::optional<HavocAction> action =
+        classifyCall(E, _Context, _Havoc, /*localHeadersInlined=*/true);
+    if (action && action->mode == HavocAction::Mode::Reject) _Found = E;
+    return !_Found;
+  }
+
+private:
+  clang::ASTContext &_Context;
+  const HavocBounds &_Havoc;
+  const clang::CallExpr *_Found = nullptr;
+};
+
+} // namespace
 
 FilterFunctionsConsumer::FilterFunctionsConsumer(
     std::shared_ptr<std::unordered_map<std::string, CountingVisitor::attributes>> toFilter,
@@ -76,14 +106,28 @@ void FilterFunctionsConsumer::FilterFunctions(clang::ASTContext &context) {
     // value, function pointer, ...), strip the body so HavocCallsVisitor can
     // still use the return type from the remaining declaration. main is exempt
     // here: its argc/argv params are handled specially by MainGenConsumer.
-    if (key != "main" && declByName.contains(key)) {
-      for (auto parm : declByName.at(key)->parameters()) {
+    if (!declByName.contains(key)) continue;
+    const clang::FunctionDecl *decl = declByName.at(key);
+    bool unsupported = false;
+    if (key != "main") {
+      for (auto parm : decl->parameters()) {
         clang::QualType declared = parm->getOriginalType();
-        if (verifierSuffixForType(declared) || planPointer(declared, mgr, _Havoc).viable) continue;
+        if (verifierSuffixForType(declared) ||
+            planPointer(declared, mgr, _Havoc, /*localHeadersInlined=*/true).viable)
+          continue;
         debugLog(2, "[filter] " + key + ": unsupported parameter type, body stripped");
-        _ToRemove->push_back(key);
+        unsupported = true;
         break;
       }
     }
+    // A call the transform can't havoc would discard the function there; decide it here.
+    if (!unsupported) {
+      if (const clang::CallExpr *call = UnhavockableCallFinder(context, _Havoc).find(decl)) {
+        debugLog(2, "[filter] " + key + ": unhavockable call at " +
+                        call->getExprLoc().printToString(mgr) + ", body stripped");
+        unsupported = true;
+      }
+    }
+    if (unsupported) _ToRemove->push_back(key);
   }
 }

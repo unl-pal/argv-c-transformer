@@ -73,10 +73,12 @@ struct PointerPlan {
  * @brief Classifies a pointer (or array) type into a havoc plan.
  *
  * @param QT Pass @c ParmVarDecl::getOriginalType(), not @c getType(), to avoid array decay.
+ * @param localHeadersInlined Plan a record defined in a project header as if it were in the
+ * file: true in the filter, whose header closure copies those definitions in.
  * @return The plan; check @c viable before using it.
  */
 PointerPlan planPointer(clang::QualType QT, const clang::SourceManager &mgr,
-                        const HavocBounds &havoc);
+                        const HavocBounds &havoc, bool localHeadersInlined = false);
 
 /// True if @p type, or any field reachable by value inside it, is a pointer.
 bool holdsPointer(clang::QualType type, unsigned depth = 0);

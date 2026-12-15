@@ -146,7 +146,7 @@ private:
    * @brief Drops a void call spelled in macro text: erased with its trailing `;` when it is a
    * whole statement, otherwise replaced by `((void)0)`. Shared text is edited once.
    * @param E    The void call.
-   * @param text Its main-file spelling, from rewritableSpelling.
+   * @param text Its main-file spelling, from classifyCall.
    */
   void dropMacroSpelledCall(const clang::CallExpr *E, clang::CharSourceRange text);
 

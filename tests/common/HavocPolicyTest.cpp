@@ -195,6 +195,25 @@ TEST(PlanPointer, RecursiveNodesCanUseFullArrays) {
   EXPECT_FALSE(nextOf(p.plan)->elems.has_value()); // __HAVOC_ARRAY_ELEMS
 }
 
+TEST(PlanPointer, ProjectHeaderRecordIsJudgedAsIfInlined) {
+  // Opaque while its definition is in a header; walked, and non-viable for its function-pointer
+  // field, once the filter plans it as the header closure will place it.
+  auto ast = clang::tooling::buildASTFromCodeWithArgs(
+      "#include \"rec.h\"\nvoid f(struct R *r) {}", {"-xc"}, "test.c", "clang-tool",
+      std::make_shared<clang::PCHContainerOperations>(),
+      clang::tooling::getClangStripDependencyFileAdjuster(),
+      {{"rec.h", "struct R { int (*fn)(void); };"}});
+  ASSERT_NE(ast, nullptr);
+  clang::ASTContext &ctx = ast->getASTContext();
+  const clang::FunctionDecl *f = nullptr;
+  for (clang::Decl *decl : ctx.getTranslationUnitDecl()->decls())
+    if (auto *fn = llvm::dyn_cast<clang::FunctionDecl>(decl)) f = fn;
+  ASSERT_NE(f, nullptr);
+  clang::QualType type = f->getParamDecl(0)->getOriginalType();
+  EXPECT_TRUE(planPointer(type, ctx.getSourceManager(), HavocBounds{}).viable);
+  EXPECT_FALSE(planPointer(type, ctx.getSourceManager(), HavocBounds{}, true).viable);
+}
+
 TEST(PlanPointer, EachChildOfATreeIsItsOwnChain) {
   auto p = planFirstParamWith("struct T { struct T *left, *right; };\n"
                               "void f(struct T *t) {}",

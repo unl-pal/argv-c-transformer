@@ -98,6 +98,17 @@ Shapes" and "Pointer Depth" below). A function taking a non-viable pointer is
 body-stripped like any other. The filter gates on the same classifier the transform
 uses, so a pointer-param function survives filtering exactly when the harness can call it.
 
+Calls are gated the same way: the filter runs the transform's `classifyCall`
+(`src/common/include/CallClassifier.hpp`) over every surviving body and strips a function
+holding a call the transform could not havoc (an aggregate or non-viable pointer return,
+a call that would initialize a pointer through an argument, a call with no single
+rewritable spelling). Viability is therefore decided in the filter, and the transform
+havocs what is left, choosing only shape (sizes, chain lengths, terminators). The filter
+sees project headers that the transform does not, so both classifiers run with
+`localHeadersInlined`: a record or macro defined in a project header is judged as the
+header closure will place it, in the file. The transform keeps its own rejection as a
+fallback for the rare call whose verdict still changes after closure.
+
 ### Index Usage
 
 Storage sizes and integer clamps come from how the function body indexes memory, not

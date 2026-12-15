@@ -53,13 +53,17 @@ std::string pointeeFwdDecl(clang::QualType pointee, const clang::SourceManager &
 
 /**
  * @brief True if @c sizeof(pointee) is usable in the output: complete, and a
- * tag's definition lives in the main file rather than a stripped header.
+ * tag's definition lives in the main file rather than a stripped header, or in a
+ * project header when @p localHeadersInlined (the filter, ahead of the header closure).
  */
-bool isSizedPointee(clang::QualType pointee, const clang::SourceManager &mgr) {
+bool isSizedPointee(clang::QualType pointee, const clang::SourceManager &mgr,
+                    bool localHeadersInlined) {
   if (pointee->isVoidType() || pointee->isIncompleteType()) return false;
   if (const clang::TagDecl *tag = pointee->getAsTagDecl()) {
     const clang::TagDecl *def = tag->getDefinition();
-    return def && mgr.isInMainFile(def->getLocation());
+    if (!def) return false;
+    if (mgr.isInMainFile(def->getLocation())) return true;
+    return localHeadersInlined && !mgr.isInSystemHeader(mgr.getFileLoc(def->getLocation()));
   }
   return true;
 }
@@ -94,6 +98,7 @@ struct Walk {
   /// Records whose elements are being planned, outermost first, with the depth each started at.
   std::vector<std::pair<const clang::RecordDecl *, unsigned>> nodes;
   unsigned nodesLeft = 0; ///< Nodes still allowed along the current self-reference chain.
+  bool localHeadersInlined = false;
 };
 
 bool classifyPointee(clang::QualType pointee, Walk &walk, unsigned depth, PointerPlan &plan);
@@ -274,7 +279,7 @@ bool classifyPointee(clang::QualType pointee, Walk &walk, unsigned depth, Pointe
     plan.fieldwiseFill.emplace();
     return addField(plan, {}, pointee, walk, depth);
   }
-  if (!isSizedPointee(pointee, mgr)) {
+  if (!isSizedPointee(pointee, mgr, walk.localHeadersInlined)) {
     plan.shape = PointerShape::Opaque;
     plan.fwdDecl = pointeeFwdDecl(pointee, mgr);
     return true;
@@ -462,7 +467,7 @@ void renderStorage(const PointerPlan &plan, const std::string &name,
 } // namespace
 
 PointerPlan planPointer(clang::QualType QT, const clang::SourceManager &mgr,
-                        const HavocBounds &havoc) {
+                        const HavocBounds &havoc, bool localHeadersInlined) {
   PointerPlan plan;
   if (QT.isNull() || QT.getTypePtrOrNull() == nullptr) return plan;
   plan.type = QT;
@@ -488,7 +493,7 @@ PointerPlan planPointer(clang::QualType QT, const clang::SourceManager &mgr,
   if (havoc.pointerDepth == 0) { // typed storage, bulk-filled: pointers inside stay nondet bytes
     if (pointee->isAnyCharacterType()) {
       plan.shape = PointerShape::CString;
-    } else if (!isSizedPointee(pointee, mgr)) {
+    } else if (!isSizedPointee(pointee, mgr, localHeadersInlined)) {
       plan.shape = PointerShape::Opaque;
       plan.fwdDecl = pointeeFwdDecl(pointee, mgr);
     } else if (const clang::RecordDecl *record = pointee->getAsRecordDecl()) {
@@ -500,7 +505,8 @@ PointerPlan planPointer(clang::QualType QT, const clang::SourceManager &mgr,
     return plan;
   }
 
-  Walk walk{mgr, havoc, {}, havoc.recursionDepth > 0 ? havoc.recursionDepth - 1 : 0};
+  Walk walk{
+      mgr, havoc, {}, havoc.recursionDepth > 0 ? havoc.recursionDepth - 1 : 0, localHeadersInlined};
   plan.viable = classifyPointee(pointee, walk, havoc.pointerDepth, plan);
   if (!havoc.fieldwise) useBulkFill(plan); // viability is unaffected; only the fill changes
   if (havoc.nullTerminatePointerArrays) addNullSlots(plan);

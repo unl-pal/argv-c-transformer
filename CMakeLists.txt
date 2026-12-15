@@ -68,6 +68,7 @@ set(HEADERS_VERIFY src/verify/include)
 set(HEADERS_COMMON src/common/include)
 
 set(SOURCE_COMMON
+  src/common/CallClassifier.cpp
   src/common/HavocPolicy.cpp
 )
 
