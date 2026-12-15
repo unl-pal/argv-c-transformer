@@ -34,4 +34,10 @@ struct HavocBounds {
    * counted and clamped against, for code that walks to a NULL sentinel. Ignored at pointerDepth 0.
    */
   bool nullTerminatePointerArrays = true;
+  /** Nodes along a chain of self-referencing pointers (a list's next); the pointer past the last
+   * is NULL. 0 leaves a recursive type unharnessed. Each node restarts its record's pointerDepth.
+   */
+  unsigned recursionDepth = 3;
+  /** Give each node one element rather than __HAVOC_ARRAY_ELEMS, so a list is a chain. */
+  bool recursiveSingleNode = true;
 };

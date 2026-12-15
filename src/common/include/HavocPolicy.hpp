@@ -61,6 +61,7 @@ struct PointerPlan {
   std::string fwdDecl;           ///< For an opaque pointee.
   std::optional<uint64_t> elems; ///< Element count to use instead of the shape's default.
   bool nullSlot = false;         ///< One more element past the count, set to NULL.
+  bool null = false; ///< A self-reference past the recursion bound: assigned NULL, no storage.
   std::vector<PointerPlan>
       fields; ///< Pointers inside each element, assigned after the nondet fill.
   /// Fills that, with @c fields, cover every element; nullopt to fill in bulk with @c

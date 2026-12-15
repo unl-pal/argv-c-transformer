@@ -19,7 +19,9 @@
  * Planning: @c classifyPointee picks the storage shape for a pointee, @c collectFields
  * walks a record for the pointers inside it, and @c addField plans each of those one
  * level deeper. Any rejection (past the depth bound, unspellable, unassignable)
- * propagates up and makes the whole plan non-viable.
+ * propagates up and makes the whole plan non-viable. A pointer back to a record being walked
+ * (a list's @c next) is a self-reference: it gets a node that restarts that record's depth,
+ * up to @c recursionDepth nodes along the chain, and is NULL past them.
  *
  * Rendering: @c renderStorage declares a plan's storage, fills it (field by field
  * when the plan is fieldwise, else one @c __VERIFIER_nondet_memory), then
@@ -85,8 +87,27 @@ bool isSpellable(clang::QualType type) {
   return true;
 }
 
-bool classifyPointee(clang::QualType pointee, const clang::SourceManager &mgr, unsigned depth,
-                     PointerPlan &plan);
+/// State of one @ref planPointer walk.
+struct Walk {
+  const clang::SourceManager &mgr;
+  const HavocBounds &havoc;
+  /// Records whose elements are being planned, outermost first, with the depth each started at.
+  std::vector<std::pair<const clang::RecordDecl *, unsigned>> nodes;
+  unsigned nodesLeft = 0; ///< Nodes still allowed along the current self-reference chain.
+};
+
+bool classifyPointee(clang::QualType pointee, Walk &walk, unsigned depth, PointerPlan &plan);
+
+/// The entry in @c walk.nodes for the record @p type points to, or null if it is not being walked.
+const std::pair<const clang::RecordDecl *, unsigned> *selfReference(clang::QualType type,
+                                                                    const Walk &walk) {
+  const clang::RecordDecl *record = type->getPointeeType()->getAsRecordDecl();
+  const clang::RecordDecl *def = record ? record->getDefinition() : nullptr;
+  if (!def) return nullptr;
+  for (const auto &node : walk.nodes)
+    if (node.first == def) return &node;
+  return nullptr;
+}
 
 /**
  * @brief Plans the pointer of @p type at @p path in each element of @p parent
@@ -94,17 +115,31 @@ bool classifyPointee(clang::QualType pointee, const clang::SourceManager &mgr, u
  *
  * @param depth Levels remaining for @p parent.
  * @return False if it can't be given storage: a function pointer, an
- * unspellable pointee, or past the depth bound.
+ * unspellable pointee, past the depth bound, or a self-reference with recursion off.
  */
 bool addField(PointerPlan &parent, std::vector<const clang::FieldDecl *> path, clang::QualType type,
-              const clang::SourceManager &mgr, unsigned depth) {
-  if (type->isFunctionPointerType() || depth == 1 || !isSpellable(type)) return false;
+              Walk &walk, unsigned depth) {
+  if (type->isFunctionPointerType() || !isSpellable(type)) return false;
   PointerPlan field;
   field.type = type;
   field.path = std::move(path);
   field.shape = PointerShape::Block;
-  if (!classifyPointee(type->getPointeeType(), mgr, depth - 1, field)) return false;
   field.viable = true;
+  if (const auto *node = selfReference(type, walk)) {
+    if (walk.havoc.recursionDepth == 0) return false;
+    if (walk.nodesLeft == 0) {
+      field.null = true; // the end of the chain, as a real list's last next is
+    } else {
+      --walk.nodesLeft;
+      if (walk.havoc.recursiveSingleNode) field.elems = 1;
+      bool planned = classifyPointee(type->getPointeeType(), walk, node->second, field);
+      ++walk.nodesLeft;
+      if (!planned) return false;
+    }
+    parent.fields.push_back(std::move(field));
+    return true;
+  }
+  if (depth == 1 || !classifyPointee(type->getPointeeType(), walk, depth - 1, field)) return false;
   parent.fields.push_back(std::move(field));
   return true;
 }
@@ -170,8 +205,8 @@ void addMemoryFill(PointerPlan &plan, std::vector<const clang::FieldDecl *> path
  * assigned (a const member or a union member), or @ref addField rejects it.
  */
 bool collectFields(const clang::RecordDecl *record,
-                   const std::vector<const clang::FieldDecl *> &path, bool readOnly,
-                   const clang::SourceManager &mgr, unsigned depth, PointerPlan &plan,
+                   const std::vector<const clang::FieldDecl *> &path, bool readOnly, Walk &walk,
+                   unsigned depth, PointerPlan &plan,
                    std::vector<const clang::RecordDecl *> enclosing = {}) {
   const clang::RecordDecl *def = record->getDefinition();
   if (!def || def->isUnion()) { // assigning one member would clobber its siblings
@@ -200,9 +235,9 @@ bool collectFields(const clang::RecordDecl *record,
       type = array->getElementType();
     bool fieldReadOnly = readOnly || type.isConstQualified();
     if (type->isAnyPointerType()) {
-      if (fieldReadOnly || !addField(plan, fieldPath, type, mgr, depth)) return false;
+      if (fieldReadOnly || !addField(plan, fieldPath, type, walk, depth)) return false;
     } else if (const clang::RecordDecl *nested = type->getAsRecordDecl()) {
-      if (!collectFields(nested, fieldPath, fieldReadOnly, mgr, depth, plan, enclosing))
+      if (!collectFields(nested, fieldPath, fieldReadOnly, walk, depth, plan, enclosing))
         return false;
     } else {
       std::optional<std::string> suffix = scalarFieldSuffix(type, fieldReadOnly);
@@ -229,15 +264,15 @@ bool collectFields(const clang::RecordDecl *record,
  * @return False if no storage can be built, including when an element holds a
  * pointer past the depth bound.
  */
-bool classifyPointee(clang::QualType pointee, const clang::SourceManager &mgr, unsigned depth,
-                     PointerPlan &plan) {
+bool classifyPointee(clang::QualType pointee, Walk &walk, unsigned depth, PointerPlan &plan) {
+  const clang::SourceManager &mgr = walk.mgr;
   if (pointee->isAnyCharacterType()) {
     plan.shape = PointerShape::CString;
     return true;
   }
   if (pointee->isAnyPointerType()) { // storage is unqualified, so a const element still assigns
     plan.fieldwiseFill.emplace();
-    return addField(plan, {}, pointee, mgr, depth);
+    return addField(plan, {}, pointee, walk, depth);
   }
   if (!isSizedPointee(pointee, mgr)) {
     plan.shape = PointerShape::Opaque;
@@ -247,7 +282,10 @@ bool classifyPointee(clang::QualType pointee, const clang::SourceManager &mgr, u
   if (const clang::RecordDecl *record = pointee->getAsRecordDecl()) {
     if (plan.shape != PointerShape::Array) plan.shape = PointerShape::Record;
     plan.fieldwiseFill.emplace();
-    return collectFields(record, {}, false, mgr, depth, plan);
+    walk.nodes.push_back({record->getDefinition(), depth});
+    bool collected = collectFields(record, {}, false, walk, depth, plan);
+    walk.nodes.pop_back();
+    return collected;
   }
   plan.fieldwiseFill.emplace().push_back({{}, scalarFieldSuffix(pointee, false)});
   return true;
@@ -402,6 +440,10 @@ void renderStorage(const PointerPlan &plan, const std::string &name,
     std::vector<std::string> loopDims = dims;
     std::string lhs = indexed(name, dims.size());
     appendMemberAccess(field.path, lhs, loopDims);
+    if (field.null) {
+      emitLooped(lhs + " = 0", loopDims, indent, out);
+      continue;
+    }
 
     std::string storage = name + "_" + std::to_string(f);
     renderStorage(field, storage, loopDims, indent, out,
@@ -458,7 +500,8 @@ PointerPlan planPointer(clang::QualType QT, const clang::SourceManager &mgr,
     return plan;
   }
 
-  plan.viable = classifyPointee(pointee, mgr, havoc.pointerDepth, plan);
+  Walk walk{mgr, havoc, {}, havoc.recursionDepth > 0 ? havoc.recursionDepth - 1 : 0};
+  plan.viable = classifyPointee(pointee, walk, havoc.pointerDepth, plan);
   if (!havoc.fieldwise) useBulkFill(plan); // viability is unaffected; only the fill changes
   if (havoc.nullTerminatePointerArrays) addNullSlots(plan);
   return plan;

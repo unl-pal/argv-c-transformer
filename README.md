@@ -163,6 +163,8 @@ more info.
   - `clampFixedArrays` (default true): also bound integer params that index a constant-size array, such as a local `buf[16]`, to its length
   - `havocPointerDepth` (default 2): how many levels of pointers inside havocked storage get storage of their own; a function needing more is not harnessed; 0 = generic model, inner pointers left nondet
   - `havocFieldwise` (default true): typed per-field nondets; false = bulk `__VERIFIER_nondet_memory`; ignored at `havocPointerDepth=0`, which always bulk-fills
+  - `havocRecursionDepth` (default 3): nodes along a chain of self-referencing pointers (a list's `next`, a tree's children), the pointer past the last set to NULL; each node restarts its record's pointer depth; 0 leaves recursive types unharnessed
+  - `havocRecursiveSingleNode` (default true): each recursive pointer gets one node, so a list is a chain; false gives it `havocArrayElems` nodes
   - `nullTerminatePointerArrays` (default true): storage whose elements are pointers (a `char **`) gets one NULL past its counted elements, as `argv[argc]` is, so code walking to a NULL sentinel stops; integer clamps still count only the real elements; ignored at `havocPointerDepth=0`
 - `[Stage Directories]` - `databaseDir`, `filterDir`, `transformDir`, `benchmarkDir`
 

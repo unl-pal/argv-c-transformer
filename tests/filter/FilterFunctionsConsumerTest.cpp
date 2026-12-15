@@ -199,7 +199,7 @@ TEST(FilterFunctionsConsumer, PointerParamSurvivesTheGate) {
 
 TEST(FilterFunctionsConsumer, PointerPastTheDepthBoundIsStripped) {
   // At the default depth of 2, one pointer inside the storage is initialized, never a third
-  // level or a recursive type.
+  // level; a recursive type is a chain of nodes ending in NULL instead.
   auto r = runFilter(R"(
     int main(void) { return 0; }
     struct Node { int v; struct Node *next; };
@@ -208,7 +208,7 @@ TEST(FilterFunctionsConsumer, PointerPastTheDepthBoundIsStripped) {
     int deep(char ***rows) { return rows[0][0] != 0; }
   )",
                      permissiveComplexityConfig(), permissiveFeatureConfig());
-  EXPECT_TRUE(contains(*r.toRemove, "walk"));
+  EXPECT_FALSE(contains(*r.toRemove, "walk"));
   EXPECT_FALSE(contains(*r.toRemove, "count"));
   EXPECT_TRUE(contains(*r.toRemove, "deep"));
 }

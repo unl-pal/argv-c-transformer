@@ -68,6 +68,7 @@ marks a candidate for a setting.
 | An integer parameter that indexes a constant-size array stays inside it: `buf[n]` with `char buf[16]` gives `n < 16` | The classic overflow of the function's own buffer by an unchecked integer | `clampFixedArrays` |
 | A guard does not exempt an index: `n < 2 ? a[n] : f(n)` still clamps `n` | Bugs on the unguarded side for out-of-range `n` | only by turning the clamp off (`clampIntegers`, `clampFixedArrays`) |
 | A pointer inside storage points at storage of its own, up to the depth bound; past it the function is not harnessed | A NULL or dangling inner pointer | `havocPointerDepth` (0 leaves inner pointers as nondet bytes) |
+| A recursive structure is `havocRecursionDepth` nodes deep, then NULL | Bugs that need a longer list or deeper tree; a function that dereferences past the last node without a NULL check sees a NULL dereference | `havocRecursionDepth`, `havocRecursiveSingleNode` |
 | An array of pointers ends in a NULL one past its counted elements, as `argv[argc]` does, so a walk to a NULL sentinel stops; integer clamps count only the elements before it | An off-by-one at index N that writes the slot or reads it without dereferencing (a dereference is still a NULL dereference) | `nullTerminatePointerArrays` |
 | `argc` is in range and each `argv` row is a terminated string of `__HAVOC_STR_MAX` bytes | Bugs at more or longer arguments | `havocArgcMin`, `havocArgcMax`, `havocStrMax` |
 | A havocked call returns valid storage, never NULL, and its writes to globals and pointer-free out-parameters are dropped (a call that would initialize a pointer through one is rejected) | Unhandled NULL returns; bugs that need the callee's side effects | none (see "Intraprocedural by Design") |
@@ -151,10 +152,20 @@ for the freed pointer returns described under "Memory Tracking" below.
 `havocPointerDepth` (default 2) bounds how far pointers *inside* storage are initialized.
 Each one (a `T **` element, a record's pointer field) gets storage of its own, one row per
 parent element, assigned after the fill. A pointer past the bound makes the whole plan
-non-viable rather than being set to `0`, which would plant a NULL dereference; recursive
-types are therefore never viable. Function-pointer fields, pointers inside unions, `const`
+non-viable rather than being set to `0`, which would plant a NULL dereference.
+Function-pointer fields, pointers inside unions, `const`
 pointer members and flexible array members are non-viable too. Depth 0 is the generic
 model: typed, bulk-filled storage whose inner pointers stay nondet.
+
+A self-reference, a pointer to a record already being walked (a list's `next`, a tree's
+children, or `A -> B -> A`), is the exception: it does not spend the depth bound. It
+gets a node of its own, which restarts that record's depth so every node has the same
+substructure, up to `havocRecursionDepth` nodes (default 3) along the chain; the pointer
+past the last node is `0`. A NULL there is the structure's own terminator, which every
+real list or tree has, not a field the input never set. Each self-reference gets one node
+(`havocRecursiveSingleNode`, default on), so a list is a chain rather than a tree of
+`__HAVOC_ARRAY_ELEMS`-wide rows. `havocRecursionDepth=0` leaves recursive types
+unharnessed.
 
 Storage whose elements are themselves pointers (a `char **`, at any level) has one more
 element, set to `0`, past the counted ones (`nullTerminatePointerArrays`, default on).

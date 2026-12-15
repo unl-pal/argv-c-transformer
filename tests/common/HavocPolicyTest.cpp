@@ -31,8 +31,8 @@ struct Parsed {
 // classifies its declared (pre-decay) type. The ASTUnit is returned alongside
 // the plan because the plan's strings outlive nothing but the AST must stay
 // alive for the duration of the parse itself.
-Parsed planFirstParam(const std::string &code, unsigned depth = 1, const std::string &func = "f",
-                      bool nullSlots = true) {
+Parsed planFirstParamWith(const std::string &code, const HavocBounds &havoc,
+                          const std::string &func = "f") {
   Parsed p;
   p.ast = clang::tooling::buildASTFromCodeWithArgs(code, {"-xc"}, "test.c");
   EXPECT_NE(p.ast, nullptr) << "AST failed to build for:\n" << code;
@@ -42,14 +42,19 @@ Parsed planFirstParam(const std::string &code, unsigned depth = 1, const std::st
   for (clang::Decl *decl : ctx.getTranslationUnitDecl()->decls()) {
     auto *fn = llvm::dyn_cast<clang::FunctionDecl>(decl);
     if (!fn || fn->getNameAsString() != func || fn->param_empty()) continue;
-    HavocBounds havoc;
-    havoc.pointerDepth = depth;
-    havoc.nullTerminatePointerArrays = nullSlots;
     p.plan = planPointer(fn->getParamDecl(0)->getOriginalType(), ctx.getSourceManager(), havoc);
     return p;
   }
   ADD_FAILURE() << "no function named " << func << " with a parameter";
   return p;
+}
+
+Parsed planFirstParam(const std::string &code, unsigned depth = 1, const std::string &func = "f",
+                      bool nullSlots = true) {
+  HavocBounds havoc;
+  havoc.pointerDepth = depth;
+  havoc.nullTerminatePointerArrays = nullSlots;
+  return planFirstParamWith(code, havoc, func);
 }
 
 // The storage declaration renderPointerStorage emits for a plan, without indent.
@@ -148,12 +153,89 @@ TEST(PlanPointer, RecordWithPointerFieldIsDroppedAtDepthOne) {
   EXPECT_FALSE(p.plan.viable);
 }
 
-TEST(PlanPointer, SelfReferenceIsNeverViable) {
-  // A recursive type always reaches a pointer past any finite bound.
-  auto p = planFirstParam("struct Node { int v; struct Node *next; };\n"
-                          "void f(struct Node *n) {}",
-                          3);
-  EXPECT_FALSE(p.plan.viable);
+// ---------------------------------------------------------------------------
+// Self-references: a chain of havocRecursionDepth nodes, then NULL.
+// ---------------------------------------------------------------------------
+
+const char *kList = "struct Node { int v; char *name; struct Node *next; };\n"
+                    "void f(struct Node *n) {}";
+
+// The plan for the self-reference inside @p plan's elements, or null if there is none.
+const PointerPlan *nextOf(const PointerPlan &plan) {
+  for (const PointerPlan &field : plan.fields)
+    if (!field.path.empty() && field.path.back()->getName() == "next") return &field;
+  return nullptr;
+}
+
+TEST(PlanPointer, SelfReferenceIsAChainEndingInNull) {
+  HavocBounds havoc;
+  havoc.recursionDepth = 3;
+  auto p = planFirstParamWith(kList, havoc);
+  ASSERT_TRUE(p.plan.viable);
+  const PointerPlan *second = nextOf(p.plan);
+  ASSERT_NE(second, nullptr);
+  EXPECT_FALSE(second->null);
+  EXPECT_EQ(second->elems, std::optional<uint64_t>(1));
+  EXPECT_EQ(second->fields.size(), 2u); // each node gets its own name, at the record's depth
+  const PointerPlan *third = nextOf(*second);
+  ASSERT_NE(third, nullptr);
+  EXPECT_FALSE(third->null);
+  const PointerPlan *end = nextOf(*third);
+  ASSERT_NE(end, nullptr);
+  EXPECT_TRUE(end->null);
+  EXPECT_TRUE(end->fields.empty());
+}
+
+TEST(PlanPointer, RecursiveNodesCanUseFullArrays) {
+  HavocBounds havoc;
+  havoc.recursiveSingleNode = false;
+  auto p = planFirstParamWith(kList, havoc);
+  ASSERT_TRUE(p.plan.viable);
+  ASSERT_NE(nextOf(p.plan), nullptr);
+  EXPECT_FALSE(nextOf(p.plan)->elems.has_value()); // __HAVOC_ARRAY_ELEMS
+}
+
+TEST(PlanPointer, RecursionDepthOneIsASingleNode) {
+  HavocBounds havoc;
+  havoc.recursionDepth = 1;
+  auto p = planFirstParamWith(kList, havoc);
+  ASSERT_TRUE(p.plan.viable);
+  ASSERT_NE(nextOf(p.plan), nullptr);
+  EXPECT_TRUE(nextOf(p.plan)->null);
+}
+
+TEST(PlanPointer, RecursionDepthZeroLeavesSelfReferenceUnviable) {
+  HavocBounds havoc;
+  havoc.recursionDepth = 0;
+  EXPECT_FALSE(planFirstParamWith(kList, havoc).plan.viable);
+}
+
+TEST(PlanPointer, MutualRecursionIsASelfReference) {
+  HavocBounds havoc;
+  auto p = planFirstParamWith("struct A;\n"
+                              "struct B { struct A *back; };\n"
+                              "struct A { int y; struct B *fwd; };\n"
+                              "void f(struct A *a) {}",
+                              havoc);
+  EXPECT_TRUE(p.plan.viable);
+}
+
+TEST(PlanPointer, NonRecursivePointersStillStopAtTheDepthBound) {
+  HavocBounds havoc;
+  havoc.pointerDepth = 2;
+  EXPECT_FALSE(planFirstParamWith("void f(char ***rows) {}", havoc).plan.viable);
+}
+
+TEST(RenderPointerStorage, SelfReferencePastTheChainIsAssignedNull) {
+  HavocBounds havoc;
+  havoc.recursionDepth = 2;
+  auto p = planFirstParamWith("struct Node { int v; struct Node *next; };\n"
+                              "void f(struct Node *n) {}",
+                              havoc);
+  PointerStorage s = renderPointerStorage(p.plan, "__h0", "struct Node *", "");
+  EXPECT_NE(s.decls.find("struct Node __h0_0[__HAVOC_ARRAY_ELEMS][1];"), std::string::npos);
+  EXPECT_NE(s.decls.find("    __h0_0[__i0][__i1].next = 0;\n"), std::string::npos);
+  EXPECT_NE(s.decls.find("  __h0[__i0].next = __h0_0[__i0];\n"), std::string::npos);
 }
 
 TEST(PlanPointer, NestedRecordFieldPathsThroughTheMember) {

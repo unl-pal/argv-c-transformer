@@ -9,7 +9,7 @@ struct Named {
   char *aliases[2];
 };
 
-// A recursive type reaches a pointer past any depth bound: never harnessed.
+// A recursive type is a chain of havocRecursionDepth nodes, the last next NULL.
 int second_value(struct Node *head) {
   if (head->next == 0) return head->value;
   return head->next->value;

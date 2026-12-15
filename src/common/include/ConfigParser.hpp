@@ -58,11 +58,12 @@ struct PipelineConfig {
    * as __HAVOC_* macros, plus havocPointerDepth and havocFieldwise.
    */
   std::map<std::string, int> havoc = {
-      {"havocArgcMin", 1},     {"havocArgcMax", 4},
-      {"havocStrMax", 16},     {"havocBlockMax", 128},
-      {"havocArrayElems", 8},  {"havocPointerDepth", 2},
-      {"clampIntegers", 1},    {"havocFieldwise", 1},
-      {"clampFixedArrays", 1}, {"nullTerminatePointerArrays", 1},
+      {"havocArgcMin", 1},        {"havocArgcMax", 4},
+      {"havocStrMax", 16},        {"havocBlockMax", 128},
+      {"havocArrayElems", 8},     {"havocPointerDepth", 2},
+      {"clampIntegers", 1},       {"havocFieldwise", 1},
+      {"clampFixedArrays", 1},    {"nullTerminatePointerArrays", 1},
+      {"havocRecursionDepth", 3}, {"havocRecursiveSingleNode", 1},
   };
 
   std::string databaseDir;  ///< Input tree for the filter stage ("" = unset).
@@ -237,7 +238,7 @@ inline PipelineConfig parsePipelineConfig(const std::string &configFile) {
         }
       }
     } else if (key == "clampIntegers" || key == "clampFixedArrays" ||
-               key == "nullTerminatePointerArrays") {
+               key == "nullTerminatePointerArrays" || key == "havocRecursiveSingleNode") {
       std::string v = trim(value);
       std::transform(v.begin(), v.end(), v.begin(), ::tolower);
       if (v == "true" || v == "1") {
@@ -293,5 +294,7 @@ inline HavocBounds havocBoundsFromConfig(const PipelineConfig &config) {
   havoc.clampFixedArrays = config.havoc.at("clampFixedArrays") != 0;
   havoc.fieldwise = config.havoc.at("havocFieldwise") != 0;
   havoc.nullTerminatePointerArrays = config.havoc.at("nullTerminatePointerArrays") != 0;
+  havoc.recursionDepth = config.havoc.at("havocRecursionDepth");
+  havoc.recursiveSingleNode = config.havoc.at("havocRecursiveSingleNode") != 0;
   return havoc;
 }
