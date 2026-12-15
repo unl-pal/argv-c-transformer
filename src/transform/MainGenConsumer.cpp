@@ -9,6 +9,7 @@
 #include "HarnessHeaderData.hpp"
 #include "HavocPolicy.hpp"
 #include "IndexUsage.hpp"
+#include "RecordChains.hpp"
 #include "VerifierNames.hpp"
 
 #include <clang/AST/Decl.h>
@@ -197,10 +198,11 @@ MainGenConsumer::HarnessCall MainGenConsumer::genCallHarness(const clang::Functi
   // classified up front: a pointer in the list changes integer synthesis below
   std::vector<PointerPlan> plans;
   bool anyPointer = false;
+  HavocBounds shape = withRecordChainFloor(_Havoc, func);
   for (const clang::ParmVarDecl *parm : func->parameters()) {
     PointerPlan plan;
     if (!verifierSuffixForType(parm->getOriginalType())) {
-      plan = planPointer(parm->getOriginalType(), mgr, _Havoc);
+      plan = planPointer(parm->getOriginalType(), mgr, shape);
       if (!plan.viable) return call;
       anyPointer = true;
     }

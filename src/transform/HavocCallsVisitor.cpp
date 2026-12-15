@@ -6,6 +6,7 @@
 
 #include "DebugLog.hpp"
 #include "HavocPolicy.hpp"
+#include "RecordChains.hpp"
 #include "VerifierNames.hpp"
 
 #include <clang/AST/ASTTypeTraits.h>
@@ -509,10 +510,14 @@ bool HavocCallsVisitor::havocPointerReturn(clang::CallExpr *E, const PointerPlan
   unsigned id = _StubCounter++;
   std::string helper = "__havoc_ret" + std::to_string(id);
   clang::QualType returnType = E->getCallReturnType(*_C);
+  HavocBounds shape = withRecordChainFloor(_Havoc, func);
+  PointerPlan chained = shape.recursionDepth == _Havoc.recursionDepth
+                            ? plan
+                            : planPointer(returnType, mgr, shape); // longer lists, same viability
   bool heap =
       resultIsFreed(E); // owned memory the code frees; anything else would be an invalid free
   PointerStorage store =
-      renderPointerStorage(plan, "__hret" + std::to_string(id), returnType.getAsString(), "  ",
+      renderPointerStorage(chained, "__hret" + std::to_string(id), returnType.getAsString(), "  ",
                            heap ? StorageKind::Heap : StorageKind::Static);
   std::string signature = helper + "(void)";
   returnType.getAsStringInternal(signature, _C->getPrintingPolicy());
