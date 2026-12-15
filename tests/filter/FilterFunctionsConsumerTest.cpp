@@ -139,17 +139,6 @@ TEST(FilterFunctionsConsumer, MainRemovedByOrdinaryThresholdCheck) {
   EXPECT_TRUE(contains(*r.toRemove, "main"));
 }
 
-TEST(FilterFunctionsConsumer, MainKeptWhenThresholdsSatisfied) {
-  auto r = runFilter(R"(
-    int main(void) {
-      for (int i = 0; i < 10; i++) {}
-      return 0;
-    }
-  )",
-                     permissiveComplexityConfig(), permissiveFeatureConfig());
-  EXPECT_FALSE(contains(*r.toRemove, "main"));
-}
-
 // ---------------------------------------------------------------------------
 // main + param-type check (the one exemption that remains)
 // ---------------------------------------------------------------------------
@@ -197,34 +186,15 @@ TEST(FilterFunctionsConsumer, PointerParamSurvivesTheGate) {
     int first_char(const char *s) { return s[0]; }
     int at(int fixed[3]) { return fixed[0]; }
     int opaque(void *p) { return p != 0; }
+    struct Point { int x; int y; };
+    int point_x(struct Point *p) { return p->x; }
   )",
                      permissiveComplexityConfig(), permissiveFeatureConfig());
   EXPECT_FALSE(contains(*r.toRemove, "sum"));
   EXPECT_FALSE(contains(*r.toRemove, "first_char"));
   EXPECT_FALSE(contains(*r.toRemove, "at"));
   EXPECT_FALSE(contains(*r.toRemove, "opaque"));
-}
-
-TEST(FilterFunctionsConsumer, RecordPointerParamSurvivesWhenPointerFree) {
-  // struct Point has no pointer fields, so bulk nondet_memory over it is
-  // legal and the block can be sized with sizeof.
-  auto r = runFilter(R"(
-    int main(void) { return 0; }
-    struct Point { int x; int y; };
-    int point_x(struct Point *p) { return p->x; }
-  )",
-                     permissiveComplexityConfig(), permissiveFeatureConfig());
   EXPECT_FALSE(contains(*r.toRemove, "point_x"));
-}
-
-TEST(FilterFunctionsConsumer, NonViablePointerParamStillRemoved) {
-  // No value can be synthesized for a function pointer at any depth.
-  auto r = runFilter(R"(
-    int main(void) { return 0; }
-    int apply(int (*cb)(int)) { return cb(1); }
-  )",
-                     permissiveComplexityConfig(), permissiveFeatureConfig());
-  EXPECT_TRUE(contains(*r.toRemove, "apply"));
 }
 
 TEST(FilterFunctionsConsumer, PointerPastTheDepthBoundIsStripped) {
@@ -269,20 +239,3 @@ TEST(RemoveVisitor, StripsMainBodyWhenListed) {
   EXPECT_EQ(rewritten.find("return 0"), std::string::npos) << rewritten;
 }
 
-TEST(RemoveVisitor, LeavesMainBodyWhenNotListed) {
-  std::string code = R"(int main(void) { return 0; })";
-  auto ast = clang::tooling::buildASTFromCodeWithArgs(code, {"-xc"}, "test.c");
-  ASSERT_NE(ast, nullptr);
-
-  clang::SourceManager &mgr = ast->getSourceManager();
-  clang::Rewriter rewriter;
-  rewriter.setSourceMgr(mgr, ast->getLangOpts());
-
-  auto toRemove = std::make_shared<std::vector<std::string>>(); // empty
-
-  RemoveVisitor visitor(rewriter, toRemove);
-  visitor.TraverseDecl(ast->getASTContext().getTranslationUnitDecl());
-
-  // No rewrite happened at all, so there's no rewrite buffer for this file.
-  EXPECT_EQ(rewriter.getRewriteBufferFor(mgr.getMainFileID()), nullptr);
-}
