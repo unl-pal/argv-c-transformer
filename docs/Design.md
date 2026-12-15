@@ -65,11 +65,10 @@ cannot be called in the generated harness and have their bodies stripped during 
 
 Pointer parameters are the exception: they are synthesized by allocating a real block
 rather than inventing an address, so they are supported whenever `planPointer`
-(`src/common/include/HavocPolicy.hpp`) finds a size for the pointee. It does not for
-function pointers, pointer-to-pointer, or records containing pointer fields — those stay
-unsupported, and a function taking one is body-stripped like any other. The filter gates
-on the same classifier the transform uses, so a pointer-param function survives filtering
-exactly when the harness can call it.
+(`src/common/include/HavocPolicy.hpp`) finds a viable plan for the pointee (see "Pointer
+Shapes" and "Pointer Depth" below). A function taking a non-viable pointer is
+body-stripped like any other. The filter gates on the same classifier the transform
+uses, so a pointer-param function survives filtering exactly when the harness can call it.
 
 An integer parameter alongside a pointer parameter is clamped rather than left as a raw
 nondet value: `MainGenConsumer::genCallHarness` bounds it with `if (n < 0 || n >= K)
@@ -96,17 +95,29 @@ the two call sites can't drift:
   a generic size.
 - **`Block`** : any other pointer to a sized type, no declared bound available →
   `T b[__HAVOC_ARRAY_ELEMS]`.
-- **`Record`** : a struct/union pointee with a definition, viable only when
-  `recordHasPointerFields` finds no pointer anywhere in it (transitively). A block filled
-  by `__VERIFIER_nondet_memory` would otherwise leave pointer-typed bytes the callee could
-  dereference. Not viable means the function isn't harnessed.
+- **`Record`** : a struct/union pointee defined in the main file →
+  `T b[__HAVOC_ARRAY_ELEMS]`. Pointers inside it are planned under "Pointer Depth" below.
 - **`Opaque`** : `void*`, an incomplete type, or a record whose definition isn't in the
   main file → `unsigned char b[__HAVOC_BLOCK_MAX]`, cast to the declared pointer type.
 - **`Function`** : never viable; no value can be synthesized for a function pointer.
 
-Every shape (besides `Function`) fills its storage with `__VERIFIER_nondet_memory`, so
-there's no heap and no `free` obligation, and its declared element count bounds whatever
-indexing the callee does into it.
+Every shape besides `Function` gets filled storage, and its declared element count bounds
+whatever indexing the callee does into it. With `havocFieldwise` (the default), typed
+storage is filled with one typed `__VERIFIER_nondet_<type>()` per scalar element or field;
+with it off, or at `havocPointerDepth=0`, the whole block is filled by
+`__VERIFIER_nondet_memory`. `Opaque` storage, having no element type, is always
+bulk-filled. Storage is on the stack, except for the freed pointer returns described under
+"Memory Tracking" below.
+
+### Pointer Depth
+
+`havocPointerDepth` (default 1) bounds how far pointers *inside* storage are initialized.
+Each one (a `T **` element, a record's pointer field) gets storage of its own, one row per
+parent element, assigned after the fill. A pointer past the bound makes the whole plan
+non-viable rather than being set to `0`, which would plant a NULL dereference; recursive
+types are therefore never viable. Function-pointer fields, pointers inside unions, `const`
+pointer members and flexible array members are non-viable too. Depth 0 is the generic
+model: typed, bulk-filled storage whose inner pointers stay nondet.
 
 A struct or union tag first named inside a parameter list (`void f(struct Rect *r)`) has
 *prototype scope*, invisible outside that declaration, so a harness cast to it would
@@ -168,7 +179,7 @@ which `__VERIFIER_nondet_*` variant to use.
   `__HAVOC_ARGC_MIN` / `__HAVOC_ARGC_MAX` / `__HAVOC_STR_MAX` macros rather than inlined
   as literals, so a generated benchmark can be retuned without rerunning the pipeline;
   the values come from `[Havoc Settings]` in the config, falling back to the constants in
-  `src/common/include/HavocPolicy.hpp`.
+  `src/common/include/HavocBounds.hpp`.
 - `argc` has its own bound rather than sharing `havocArrayElems`, for the same reason
   any other integer is clamped to its pointers' element count: an integer is bounded by the
   storage it indexes, and argv's rows are sized `__HAVOC_ARGC_MAX × __HAVOC_STR_MAX`, not
@@ -191,10 +202,36 @@ When havocking a call that returns a pointer, a raw nondet pointer value cannot 
 runs the return type through the same `planPointer`/`renderPointerStorage` pair the
 harness uses for parameters (see "Pointer Shapes" above), hoisting a uniquely-named stack
 buffer declaration above the call's enclosing statement so it outlives the call, and
-replacing the call with a plain-C reference to that storage. No heap, so no `free`
-obligation. A non-viable plan (function pointer, pointer-to-pointer, a record with
-pointer fields) can't be havocked, so the call is rejected and its enclosing function
-discarded (see "Rejected Calls" below); a pointer return whose value is discarded is dropped.
+replacing the call with a plain-C reference to that storage. The buffer is on the stack
+unless the function frees the result (see "Memory Tracking" below). A non-viable plan (a
+function pointer, or a pointer structure past `havocPointerDepth`) can't be havocked, so
+the call is rejected and its enclosing function discarded (see "Rejected Calls" below); a
+pointer return whose value is discarded is dropped.
+
+### Memory Tracking
+
+Pointer storage is on the stack, except where that would plant a memory error the input
+did not have. Hiding a real one is accepted for now.
+
+- **Freed returns get heap storage.** If the enclosing function passes a havocked return
+  to library `free`/`realloc` (`HavocCallsVisitor::resultIsFreed`), stack storage would
+  make a correct free invalid, so the top-level storage is `malloc`'d instead. The check
+  follows the variable or member the result is stored in, and every lvalue it is copied
+  into. Always using the heap would plant leaks (a callee returning a static buffer), so
+  every other return stays on the stack.
+- **Flow-insensitive, erring toward heap.** The check asks whether anything the result
+  is ever copied into is freed, not whether the result reaches the free. Freeing it on
+  some path means the callee returns owned memory, so a path that overwrites or drops
+  it leaks in the input too and heap is faithful. The one planted error is a result
+  that reaches no free (`q = p; q = other; free(q);`), whose heap storage leaks.
+- **Accepted gaps.** A real callee that allocates a result the caller never frees has
+  its leak hidden; that needs interprocedural analysis.
+- **Future: reaching definitions.** Running the check over `clang::CFG` would give heap
+  exactly when the result can reach a free, removing the planted leak above without
+  anything outside the function.
+- **The harness is an unknown caller.** A target that frees its pointer parameter, or
+  returns memory `main` discards, is left as-is: the caller's half of the ownership
+  contract isn't part of the benchmark, so a finding there is a fact about the function.
 
 ### Rejected Calls
 
@@ -239,13 +276,15 @@ would leave a dangling `extern` that no compiler warning would catch.
 
 ### Include Stripping and Header Closure
 
-Before Transform ever strips an include, the Filter step's `HeaderClosure`
-(`src/filter/HeaderClosure.{hpp,cpp}`, inlines by value whatever the surviving code
-references out of project-local headers: `RecordDecl`/`TypedefNameDecl`/`EnumDecl`/
-`VarDecl`/`FunctionDecl`, each emitted via `Lexer::getSourceText` over its own source
-range. System headers are left as `#include`s, since the target machine provides them.
+The Filter step's `HeaderClosureConsumer` (`src/filter/HeaderClosure.{hpp,cpp}`) inlines
+by value whatever the surviving code references out of project-local headers:
+`RecordDecl`/`TypedefNameDecl`/`EnumDecl`/`VarDecl`/`FunctionDecl`, each emitted via
+`Lexer::getSourceText` over its own source range, plus the macros it uses (collected by
+its preprocessor half, `LocalHeaderPP`). The local `#include`s themselves are removed.
+System headers are left as `#include`s, since the target machine provides them.
 
-Transform then removes all non-system `#include` directives. Then for *standard/POSIX*
+Transform's `IncludeFinder` still strips non-system `#include` directives, which matters
+only for a standalone `transform` run on unfiltered input. Then for *standard/POSIX*
 types we enforce during transformation:
 
 - `AddStdIncludesConsumer` re-injects a standard header (`src/common/include/StdHeaders.hpp`)
@@ -264,6 +303,16 @@ stripped later. Basename collisions across the tree are disambiguated only by re
 the include's own subdirectory components onto the candidate directory; a spec with no
 subdirectory that still matches more than one candidate just takes the closest one.
 
+### Preprocessing Late, Not Early
+
+The pipeline preprocesses once, at the end (`Verifier::preprocess`). Preprocessing before
+Transform would make `IncludeFinder`, `StdHeaders`, `HeaderClosure` and `pointeeFwdDecl`
+unnecessary, but it is declined: `-E` is lossy and host-dependent (glibc's `_FloatNN`
+typedefs already broke CBMC runs, fixable only because the `.i` has no dependents), and
+the `.c` must stay readable for human audit. Header closure already supplies real
+definitions, and calls inside macros are rewritten where they are written. Harness gating
+and AST cost are not reasons against it; the decision is cheap to reverse.
+
 ### Preprocessor-Gated Code
 
 The pipeline only operates on the **active** preprocessed translation unit. Functions inside
@@ -277,9 +326,10 @@ Transform installs a second `PPCallbacks` hook alongside `IncludeFinder`: `Asser
 (`src/transform/include/TransformAction.hpp`, implemented in `TransformAction.cpp`) rewrites
 every `assert(cond)` invocation in the main file into `if (!(cond)) reach_error();`. It
 fires on `MacroExpands`, checks the expanded macro is function-like and named `assert`, and
-re-lexes the invocation's own source text to pull `cond` out from between the first `(` and
-the last `)` — no AST node for the call exists yet at that point in the pipeline, so there
-is nothing to rewrite from except the raw text. `reach_error` itself is defined
+locates the invocation's opening `(` and closing `)` in its source text — no AST node for
+the call exists yet at that point in the pipeline. Only those two pieces are replaced
+(`assert(` → `if (!(`, `)` → `)) reach_error()`), so the condition text stays editable by
+later passes, e.g. havocking a call inside it. `reach_error` itself is defined
 unconditionally in `argv_c_harness.h` as `void reach_error(void) { assert(0); }`; that
 `assert` is never touched because it lives outside the main file, so there's no
 self-rewriting loop.
@@ -290,37 +340,44 @@ concept the verifier understands natively. Rewriting `assert` into `reach_error`
 makes a benchmark's assertions visible to that check at all.
 
 `CountingConsumer`'s `CountingVisitor` (reused unmodified between Filter and Verify) detects
-a call to `reach_error` and records a bare `reach_error` key in the counts map via
-`try_emplace` — deliberately excluded from every other count, alongside nondet/havoc-helper
-calls, so it doesn't skew a function's own metrics. `Verifier::selectProperties`
+a call to `reach_error` and sets the calling function's `Features.ReachError` flag — the
+call is deliberately excluded from every other count, alongside nondet/havoc-helper calls,
+so it doesn't skew the function's own metrics. `Verifier::selectProperties`
 (`src/verify/Verifier.cpp`) reads the *post-transform* counts — the same map
-`VerifyFunctionsConsumer` used for the threshold re-check — and picks `.prp` files by
-structural signal, independent of the reach_error check:
+`VerifyFunctionsConsumer` used for the threshold re-check — restricted to the one function
+a benchmark harnesses (see "One Benchmark per Harnessed Function"), and picks `.prp` files
+by structural signal:
 
-- `reach_error` present in counts → `unreach-call.prp`
-- any function with `ForLoops` or `WhileLoops` → `termination.prp`
-- any function with `Operations` (a side-effecting op on a signed type) → `no-overflow.prp`
-- any function with `PointerDeref`, `MemAlloc`, or `MemFree` → `valid-memsafety.prp` (one
-  file bundling the deref/free/memtrack CHECKs)
+- `ReachError` → `unreach-call.prp`
+- `ForLoops` or `WhileLoops` → `termination.prp`
+- `Operations` (a side-effecting op on a signed type) → `no-overflow.prp`
+- `PointerDeref`, `MemAlloc`, or `MemFree` → `valid-memsafety.prp` (one file bundling the
+  deref/free/memtrack CHECKs)
 
-The loop over functions exits early once loops, integer arithmetic, and memory-safety have
-each matched once — the reach_error check runs separately up front, so it isn't part of
-that short-circuit. `writeBenchmarkTask` then emits the `.yml`: each selected property as an
+`writeBenchmarkTask` then emits the `.yml`: each selected property as an
 `expected_verdict: true` block (a generated benchmark is never a deliberately-planted-bug
 one, so every selected property is asserted to hold), pointing at `../properties/<name>.prp`
 relative to `benchmarkDir`. An empty property list still produces a valid `.yml` (`properties:
 []`) but logs a warning, since a benchmark nothing was selected for is unlikely to be useful
 to a verifier run.
 
+### One Benchmark per Harnessed Function
+
+`MainGenConsumer` emits each harnessed call with its setup as a top-level `{ ... }` block
+of `main`. Verify's `HarnessSplitConsumer` splits the file into a shared head, tail, and
+one block per target that passed the re-check, and `Verifier::verifyFile` writes
+`<stem>__<target>.c` = head + block + tail, each with its own `.yml` and `.i`. Properties
+come from that target's counts alone. One compile check of the combined file covers every
+split, since each is that file minus whole blocks.
+
 ### Empty Benchmark Discard
 
-A benchmark whose generated `main` calls no functions is unconditionally deleted. Both
-Transform and Verify check for this with the same text-based `harnessIsEmpty`
-(`src/common/include/ClangToolUtils.hpp`): it looks for the exact verbatim empty main
-`int main(void) {\n  if (0) reach_error();\n  return 0;\n}` in the written output. This works after Verify's
-`HarnessRepairConsumer` too, because it erases a whole line per rejected call (indent,
-call, semicolon, trailing newline) rather than leaving a bare `;` behind, so a `main`
-emptied by repair collapses back to that same verbatim text.
+A file whose generated `main` calls no functions produces no benchmark. Transform checks
+the written output with the text-based `harnessIsEmpty`
+(`src/common/include/ClangToolUtils.hpp`), which looks for the exact verbatim empty main
+`int main(void) {\n  if (0) reach_error();\n  return 0;\n}`. Verify discards a file when
+`HarnessSplitConsumer` finds no surviving harness block, i.e. every target failed the
+post-transform re-check.
 
 ### What Is Not Supported
 
@@ -328,8 +385,8 @@ emptied by repair collapses back to that same verbatim text.
   `__VERIFIER_nondet_*` equivalent exists for aggregate types (see "Supported Types"
   above). A parameter of this kind gets the function body-stripped; a call *returning*
   one is rejected and its enclosing function discarded (see "Rejected Calls" above). A
-  pointer *to* a struct/union is a separate case — see "Pointer Shapes" — and is
-  supported when the pointee has no pointer fields.
+  pointer *to* a struct/union is a separate case — see "Pointer Shapes" and "Pointer
+  Depth".
 - **Variadic functions** (e.g. `printf`-style): skipped with a warning; no way to
   synthesize a meaningful argument list
 - **Function pointers, as a parameter or a return**: never viable (see "Pointer Shapes"),
@@ -349,11 +406,14 @@ emptied by repair collapses back to that same verbatim text.
   attempt out-of-bounds access, and a memory-safety verifier reports a violation that is an
   artifact of the harness. Mitigable today without code changes: `havocBlockMax` is
   emitted as a macro, so a benchmark can be retuned in place.
-- **Macro-expanded calls and references**: macros are never expanded or analyzed. Any
-  unresolved references safely fail at compilation check, but valid calls are not
-  havocked. So it's possible for a generated benchmark to unintentionally become
-  **inter**-procedural due to a macro expanded call. Addressing this needs extended expansion handling.
-  - **K&R-style (old-style) declarations**: the pipeline assumes ANSI-prototyped function
+- **Some calls inside macros**: the Rewriter can't edit a macro *expansion*, so a call
+  inside one is rewritten where its text is written — the whole macro use when the call
+  is the entire expansion (`CHECK(v)`), the argument text (`MAX(helper(v), 3)`), or the
+  `#define` body (which havocs every expansion). A call with no single contiguous spelling
+  (`#define WRAP(f) (f(1) + 1)`), or a pointer-returning call inside a macro (no statement
+  to hoist its storage above), is rejected and its enclosing function discarded, so a
+  benchmark never silently stays interprocedural.
+- **K&R-style (old-style) declarations**: the pipeline assumes ANSI-prototyped function
   declarations throughout (parameter typing, the filter's parameter-type gate, and
   `HavocCallsVisitor`'s callee resolution all read from `FunctionDecl::parameters()`).
   Old-style `int f(a, b) int a, b; { ... }` definitions are not explicitly detected or
@@ -386,7 +446,8 @@ flowchart TB
         F1["CountingConsumer<br/>count AST nodes per function → <code>toFilter</code>"]
         F2["FilterFunctionsConsumer<br/>apply thresholds/param gate → <code>toRemove</code>"]
         F3["RemoveConsumer<br/>strip rejected bodies to prototypes"]
-        F1 --> F2 --> F3
+        F4["HeaderClosureConsumer<br/>inline local-header decls + macros"]
+        F1 --> F2 --> F3 --> F4
     end
 
     subgraph transformC["Transform consumers (in order)"]
@@ -400,7 +461,7 @@ flowchart TB
         V1["CountingConsumer<br/>(reused from Filter) fresh counts"]
         V2["VerifyFunctionsConsumer<br/>re-apply thresholds, exempt generated"]
         V3["RemoveConsumer<br/>(reused from Filter) strip rejected bodies"]
-        V4["HarnessRepairConsumer<br/>erase rejected calls from main"]
+        V4["HarnessSplitConsumer<br/>split main into one block per surviving target"]
         V1 --> V2 --> V3 --> V4
     end
 

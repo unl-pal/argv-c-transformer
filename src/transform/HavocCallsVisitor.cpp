@@ -18,7 +18,10 @@
 #include <clang/Basic/SourceManager.h>
 #include <clang/Lex/Lexer.h>
 #include <clang/Rewrite/Core/Rewriter.h>
+#include <algorithm>
 #include <optional>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -188,6 +191,48 @@ void eatTrailingSemicolon(clang::ASTContext *C, clang::Rewriter &rewriter, const
     rewriter.RemoveText(next->getLocation(), next->getLength());
 }
 
+// used to identify the thing being freed
+std::optional<StoreTarget> lvalueTarget(const clang::Expr *E) {
+  if (!E) return std::nullopt;
+  E = E->IgnoreParenCasts();
+  std::vector<const clang::FieldDecl *> fields;
+  while (const auto *member = clang::dyn_cast<clang::MemberExpr>(E)) {
+    const auto *field = clang::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
+    if (!field) return std::nullopt;
+    fields.insert(fields.begin(), field);
+    E = member->getBase()->IgnoreParenCasts();
+  }
+  const auto *ref = clang::dyn_cast<clang::DeclRefExpr>(E);
+  const auto *var = ref ? clang::dyn_cast<clang::VarDecl>(ref->getDecl()) : nullptr;
+  if (!var) return std::nullopt;
+  return StoreTarget{var->getCanonicalDecl(), std::move(fields)};
+}
+
+// Where call E's value is stored: the variable it initializes or the lvalue it is assigned to
+std::optional<StoreTarget> storeTarget(const clang::CallExpr *E, clang::ASTContext &C) {
+  clang::DynTypedNode node = clang::DynTypedNode::create(*E);
+  while (true) {
+    clang::DynTypedNodeList parents = C.getParents(node);
+    if (parents.empty()) return std::nullopt;
+    if (const auto *var = parents[0].get<clang::VarDecl>())
+      return StoreTarget{var->getCanonicalDecl(), {}};
+    const auto *parent = parents[0].get<clang::Expr>();
+    if (!parent) return std::nullopt;
+    if (const auto *assign = clang::dyn_cast<clang::BinaryOperator>(parent)) {
+      if (assign->getOpcode() != clang::BO_Assign || assign->getRHS() != node.get<clang::Expr>())
+        return std::nullopt;
+      return lvalueTarget(assign->getLHS());
+    }
+    if (const auto *cond = clang::dyn_cast<clang::ConditionalOperator>(parent)) {
+      if (cond->getCond() == node.get<clang::Expr>()) return std::nullopt;
+    } else if (!clang::isa<clang::ParenExpr, clang::ImplicitCastExpr, clang::CStyleCastExpr>(
+                   parent)) {
+      return std::nullopt;
+    }
+    node = parents[0];
+  }
+}
+
 std::string locString(clang::SourceManager &mgr, clang::SourceLocation loc) {
   clang::PresumedLoc presumed = mgr.getPresumedLoc(loc);
   if (!presumed.isValid()) return "<unknown>";
@@ -336,6 +381,66 @@ const clang::FunctionDecl *HavocCallsVisitor::enclosingFunction(const clang::Cal
   }
 }
 
+bool HavocCallsVisitor::resultIsFreed(const clang::CallExpr *E) const {
+  std::optional<StoreTarget> target = storeTarget(E, *_C);
+  const clang::FunctionDecl *func = enclosingFunction(E);
+  if (!target || !func || !func->getBody()) return false;
+  const std::vector<StoreTarget> &freed = freedLvalues(func);
+  return std::find(freed.begin(), freed.end(), *target) != freed.end();
+}
+
+const std::vector<StoreTarget> &
+HavocCallsVisitor::freedLvalues(const clang::FunctionDecl *func) const {
+  auto [it, inserted] = _FreedLvalues.try_emplace(func);
+  std::vector<StoreTarget> &freed = it->second;
+  if (!inserted) return freed;
+
+  std::vector<std::pair<StoreTarget, StoreTarget>> copies; // lhs = rhs, both lvalues
+  auto addCopy = [&](StoreTarget lhs, const clang::Expr *rhs) {
+    if (std::optional<StoreTarget> source = lvalueTarget(rhs))
+      copies.emplace_back(std::move(lhs), std::move(*source));
+  };
+  std::vector<const clang::Stmt *> work{func->getBody()};
+  while (!work.empty()) {
+    const clang::Stmt *S = work.back();
+    work.pop_back();
+    if (!S) continue;
+    if (const auto *call = clang::dyn_cast<clang::CallExpr>(S)) {
+      std::optional<HavocAction> action = classifyCall(call, *_C, _Havoc);
+      if (action && action->mode != HavocAction::Mode::Reject)
+        continue; // replaced outright, arguments included
+      const clang::FunctionDecl *callee = call->getDirectCallee();
+      if (!action && callee && callee->getIdentifier() && call->getNumArgs() > 0 &&
+          (callee->getName() == "free" || callee->getName() == "realloc"))
+        if (std::optional<StoreTarget> arg = lvalueTarget(call->getArg(0)))
+          freed.push_back(std::move(*arg));
+    } else if (const auto *assign = clang::dyn_cast<clang::BinaryOperator>(S)) {
+      if (assign->getOpcode() == clang::BO_Assign)
+        if (std::optional<StoreTarget> lhs = lvalueTarget(assign->getLHS()))
+          addCopy(std::move(*lhs), assign->getRHS());
+    } else if (const auto *declStmt = clang::dyn_cast<clang::DeclStmt>(S)) {
+      for (const clang::Decl *D : declStmt->decls())
+        if (const auto *var = clang::dyn_cast<clang::VarDecl>(D))
+          if (var->getInit()) addCopy(StoreTarget{var->getCanonicalDecl(), {}}, var->getInit());
+    }
+    for (const clang::Stmt *child : S->children())
+      work.push_back(child);
+  }
+
+  auto isFreed = [&](const StoreTarget &t) {
+    return std::find(freed.begin(), freed.end(), t) != freed.end();
+  };
+  for (bool grew = true; grew;) {
+    grew = false;
+    for (const auto &[lhs, rhs] : copies)
+      if (isFreed(lhs) && !isFreed(rhs)) {
+        freed.push_back(rhs);
+        grew = true;
+      }
+  }
+  return freed;
+}
+
 const clang::Stmt *HavocCallsVisitor::hoistAnchor(const clang::CallExpr *E, bool &discarded) const {
   discarded = false;
   clang::DynTypedNode node = clang::DynTypedNode::create(*E);
@@ -371,8 +476,9 @@ bool HavocCallsVisitor::havocPointerReturn(clang::CallExpr *E, const PointerPlan
 
   clang::QualType returnType = E->getCallReturnType(*_C);
   std::string stub = "__hret" + std::to_string(_StubCounter++);
+  bool heap = resultIsFreed(E); // owned memory the code frees; stack would be an invalid free
   PointerStorage store = renderPointerStorage(plan, stub, returnType.getAsString(),
-                                              /*indent=*/"");
+                                              /*indent=*/"", heap);
 
   _Rewriter.ReplaceText(E->getSourceRange(),
                         store.arg); // before the insert, which may share its start
@@ -380,7 +486,8 @@ bool HavocCallsVisitor::havocPointerReturn(clang::CallExpr *E, const PointerPlan
                        /*indentNewLines=*/true);
 
   if (!plan.fwdDecl.empty()) _NeededFwdDecls->insert(plan.fwdDecl);
-  debugLog(4, "[transform] " + where + ": havocked pointer call -> stack " + stub);
+  debugLog(4, "[transform] " + where + ": havocked pointer call -> " +
+                  (heap ? "heap (result freed) " : "stack ") + stub);
   return true;
 }
 

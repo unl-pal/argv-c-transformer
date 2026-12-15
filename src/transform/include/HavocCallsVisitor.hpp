@@ -16,12 +16,20 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <vector>
+
+/** An lvalue naming a variable or a member chain within one (`v`, `s.a.b`, `s->buf`). */
+struct StoreTarget {
+  const clang::VarDecl *base;
+  std::vector<const clang::FieldDecl *> fields; // member path from base to the lvalue
+  bool operator==(const StoreTarget &) const = default;
+};
 
 /**
  * @brief Havocs every in-file function call so bodies become intraprocedural.
  *
  * Primitive returns -> {@code __VERIFIER_nondet_<type>()} inline; pointer
- * returns -> stack storage filled with {@code __VERIFIER_nondet_memory} (or,
+ * returns -> storage filled with {@code __VERIFIER_nondet_memory} (or,
  * for a C string, {@code __havoc_cstring_fill}), hoisted above the enclosing
  * statement (see {@code renderPointerStorage}); void and discarded pointer
  * returns dropped; aggregate returns left as-is. Dropped calls are marked
@@ -168,8 +176,10 @@ private:
   void pruneIfNoOp(clang::Stmt *S, clang::SourceLocation keyLoc);
 
   /**
-   * @brief Havocs a pointer-returning call by hoisting stack storage above the
-   *        enclosing statement and substituting it for the call.
+   * @brief Havocs a pointer-returning call by hoisting storage above the
+   *        enclosing statement and substituting it for the call. The storage is
+   *        heap memory when the function frees the result (see resultIsFreed),
+   *        else stack.
    *
    * Storage (@ref renderPointerStorage) is emitted as statements before the
    * call's enclosing statement, and the call is replaced by a reference to it.
@@ -182,6 +192,19 @@ private:
    * @return true to continue traversal.
    */
   bool havocPointerReturn(clang::CallExpr *E, const PointerPlan &plan, const std::string &where);
+
+  /**
+   * @brief True if the variable or member that stores E's value is in its enclosing function's
+   *        freedLvalues.
+   */
+  bool resultIsFreed(const clang::CallExpr *E) const;
+
+  /**
+   * @brief Lvalues whose value can reach a library @c free or @c realloc in @p func: each freed
+   *        argument, and every lvalue whose value is copied into one, transitively.
+   * Flow-insensitive; memoized.
+   */
+  const std::vector<StoreTarget> &freedLvalues(const clang::FunctionDecl *func) const;
 
   /**
    * @brief The statement a pointer call's storage must be hoisted above.
@@ -217,6 +240,8 @@ private:
   HavocBounds _Havoc;
   /** Memoized computeNoOp results; mutable so the const isNoOp can fill it. */
   mutable std::map<const clang::Stmt *, bool> _NoOpMemo;
+  /** Memoized freedLvalues results, per function. */
+  mutable std::map<const clang::FunctionDecl *, std::vector<StoreTarget>> _FreedLvalues;
   /** Statements already removed from the buffer, so eraseStmt stays idempotent. */
   std::set<const clang::Stmt *> _ErasedStmts;
   /** Functions with an unhavockable call, per Mode::Reject. */
