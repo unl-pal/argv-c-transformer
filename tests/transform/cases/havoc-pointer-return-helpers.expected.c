@@ -9,12 +9,6 @@ struct item {
   int id;
 };
 
-struct point {
-  int x;
-  int y;
-};
-
-
 
 
 
@@ -49,15 +43,13 @@ int discarded_and_pruned(int id) {
 
 
 
-
-
-static char *__havoc_ret4(void) {
-  static char __hret4[__HAVOC_STR_MAX];
-  return __havoc_cstring_fill(__hret4, __HAVOC_STR_MAX);
+static char *__havoc_ret3(void) {
+  static char __hret3[__HAVOC_STR_MAX];
+  return __havoc_cstring_fill(__hret3, __HAVOC_STR_MAX);
 }
 
 int original_main(int argc, char **argv) {
-  char *n = __havoc_ret4();
+  char *n = __havoc_ret3();
   return n[0];
 }
 
