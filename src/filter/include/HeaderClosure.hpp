@@ -95,7 +95,19 @@ public:
   void MacroExpands(const clang::Token &MacroNameTok, const clang::MacroDefinition &MD,
                     clang::SourceRange Range, const clang::MacroArgs *Args) override;
 
+  /** @brief Overrides that record main-file tests of local-header macros, which expand nothing
+   * but still pick a branch: without the definition the output would take the other one. */
+  void Ifdef(clang::SourceLocation Loc, const clang::Token &MacroNameTok,
+             const clang::MacroDefinition &MD) override;
+  void Ifndef(clang::SourceLocation Loc, const clang::Token &MacroNameTok,
+              const clang::MacroDefinition &MD) override;
+  void Defined(const clang::Token &MacroNameTok, const clang::MacroDefinition &MD,
+               clang::SourceRange Range) override;
+
 private:
+  void recordUse(const clang::Token &MacroNameTok, const clang::MacroDefinition &MD,
+                 clang::SourceLocation loc);
+
   clang::SourceManager &_Mgr;
   const clang::LangOptions &_LangOpts;
   clang::Rewriter &_Rewriter;

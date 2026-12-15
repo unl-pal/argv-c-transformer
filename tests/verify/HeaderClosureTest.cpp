@@ -120,6 +120,33 @@ TEST_F(HeaderClosureTest, ObjectLikeMacroInArrayBoundIsReEmitted) {
   EXPECT_NE(out.find("char buf[BUFSIZE]"), std::string::npos) << out;
 }
 
+TEST_F(HeaderClosureTest, MacroOnlyTestedByConditionalsIsReEmitted) {
+  // #ifdef, #ifndef and defined() expand nothing, yet pick a branch: without the definitions the
+  // output would compile the other branches.
+  writeRepoFile("config.h", "#define HAVE_FAST 1\n"
+                            "#define HAVE_WIDE 1\n"
+                            "#define HAVE_DEBUG 1\n");
+  writeRepoFile("cfg.c", "#include \"config.h\"\n"
+                         "int pick(int n) {\n"
+                         "#ifdef HAVE_FAST\n"
+                         "  n += 1;\n"
+                         "#endif\n"
+                         "#if defined(HAVE_WIDE)\n"
+                         "  n += 2;\n"
+                         "#endif\n"
+                         "#ifndef HAVE_DEBUG\n"
+                         "  n += 4;\n"
+                         "#endif\n"
+                         "  return n;\n"
+                         "}\n");
+
+  std::string out = runPipeline("cfg.c", "pick");
+
+  ASSERT_GE(benchmarks(), 1) << "benchmark discarded; filtered output was:\n" << filtered();
+  for (const char *name : {"HAVE_FAST", "HAVE_WIDE", "HAVE_DEBUG"})
+    EXPECT_NE(out.find(std::string("#define ") + name + " 1"), std::string::npos) << out;
+}
+
 TEST_F(HeaderClosureTest, FunctionLikeMacroAndItsNestedMacroAreReEmitted) {
   // TRIPLE's body names SCALE, so re-emitting TRIPLE alone leaves the output
   // referencing an undefined identifier. The macro closure has to be transitive.
