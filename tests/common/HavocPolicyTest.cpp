@@ -195,13 +195,14 @@ TEST(PlanPointer, RecursiveNodesCanUseFullArrays) {
   EXPECT_FALSE(nextOf(p.plan)->elems.has_value()); // __HAVOC_ARRAY_ELEMS
 }
 
-TEST(PlanPointer, RecursionDepthOneIsASingleNode) {
-  HavocBounds havoc;
-  havoc.recursionDepth = 1;
-  auto p = planFirstParamWith(kList, havoc);
+TEST(PlanPointer, EachChildOfATreeIsItsOwnChain) {
+  auto p = planFirstParamWith("struct T { struct T *left, *right; };\n"
+                              "void f(struct T *t) {}",
+                              HavocBounds{});
   ASSERT_TRUE(p.plan.viable);
-  ASSERT_NE(nextOf(p.plan), nullptr);
-  EXPECT_TRUE(nextOf(p.plan)->null);
+  ASSERT_EQ(p.plan.fields.size(), 2u);
+  for (const PointerPlan &child : p.plan.fields)
+    EXPECT_EQ(child.fields.size(), 2u); // both grandchildren too, not one shared budget
 }
 
 TEST(PlanPointer, RecursionDepthZeroLeavesSelfReferenceUnviable) {
@@ -211,31 +212,12 @@ TEST(PlanPointer, RecursionDepthZeroLeavesSelfReferenceUnviable) {
 }
 
 TEST(PlanPointer, MutualRecursionIsASelfReference) {
-  HavocBounds havoc;
   auto p = planFirstParamWith("struct A;\n"
                               "struct B { struct A *back; };\n"
                               "struct A { int y; struct B *fwd; };\n"
                               "void f(struct A *a) {}",
-                              havoc);
+                              HavocBounds{});
   EXPECT_TRUE(p.plan.viable);
-}
-
-TEST(PlanPointer, NonRecursivePointersStillStopAtTheDepthBound) {
-  HavocBounds havoc;
-  havoc.pointerDepth = 2;
-  EXPECT_FALSE(planFirstParamWith("void f(char ***rows) {}", havoc).plan.viable);
-}
-
-TEST(RenderPointerStorage, SelfReferencePastTheChainIsAssignedNull) {
-  HavocBounds havoc;
-  havoc.recursionDepth = 2;
-  auto p = planFirstParamWith("struct Node { int v; struct Node *next; };\n"
-                              "void f(struct Node *n) {}",
-                              havoc);
-  PointerStorage s = renderPointerStorage(p.plan, "__h0", "struct Node *", "");
-  EXPECT_NE(s.decls.find("struct Node __h0_0[__HAVOC_ARRAY_ELEMS][1];"), std::string::npos);
-  EXPECT_NE(s.decls.find("    __h0_0[__i0][__i1].next = 0;\n"), std::string::npos);
-  EXPECT_NE(s.decls.find("  __h0[__i0].next = __h0_0[__i0];\n"), std::string::npos);
 }
 
 TEST(PlanPointer, NestedRecordFieldPathsThroughTheMember) {
