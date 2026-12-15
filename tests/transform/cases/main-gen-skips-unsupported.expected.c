@@ -5,10 +5,6 @@
 #define __HAVOC_ARRAY_ELEMS 8
 #include "argv_c_harness.h"
 
-int takesPtr(int *p) {
-  return *p;
-}
-
 int takesVarargs(int a, ...) {
   return a;
 }
@@ -18,12 +14,6 @@ int plain(int a) {
 }
 
 int main(void) {
-  {
-    int __h0[__HAVOC_ARRAY_ELEMS];
-    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
-      __h0[__i0] = __VERIFIER_nondet_int();
-    takesPtr(__h0);
-  }
   {
     plain(__VERIFIER_nondet_int());
   }

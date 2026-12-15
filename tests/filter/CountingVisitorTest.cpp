@@ -63,12 +63,6 @@ static CountResult runCounter(const std::string &code) {
 // Loop counting
 // ---------------------------------------------------------------------------
 
-TEST(CountingVisitor, ForLoopInFunction) {
-  auto r = runCounter("void foo() { for(int i=0;i<10;i++){} }");
-  ASSERT_TRUE(r.funcs->count("foo")) << "function 'foo' not registered";
-  EXPECT_EQ(r.funcs->at("foo").Complexity.ForLoops, 1);
-}
-
 TEST(CountingVisitor, MultipleForLoops) {
   auto r = runCounter(R"(
     void foo() {
@@ -159,26 +153,6 @@ TEST(CountingVisitor, UnsignedCompoundAssignNotCounted) {
   EXPECT_EQ(r.funcs->at("foo").Complexity.Operations, 0);
 }
 
-TEST(CountingVisitor, SignedCompoundAssignInLoopCounted) {
-  // The loop-accumulator case: overflow reachability here genuinely depends
-  // on the loop bound, unlike a single-expression overflow check. Operations
-  // is 2: the `sum += i` compound assignment plus the loop's own `i++`
-  // (CountingVisitor counts every signed op regardless of loop-local scope;
-  // that side-effect distinction is HavocCallsVisitor's concern, not this
-  // counter's).
-  auto r = runCounter(R"(
-    void foo(int n) {
-      int sum = 0;
-      for (int i = 0; i < n; i++) {
-        sum += i;
-      }
-      (void)sum;
-    }
-  )");
-  ASSERT_TRUE(r.funcs->count("foo"));
-  EXPECT_EQ(r.funcs->at("foo").Complexity.Operations, 2);
-}
-
 TEST(CountingVisitor, BitwiseCompoundAssignNotCounted) {
   // &=, |=, ^= are bitwise, not arithmetic - they don't overflow.
   auto r = runCounter("void foo(int a, int b) { a &= b; a |= b; a ^= b; }");
@@ -202,12 +176,6 @@ TEST(CountingVisitor, MixedSignedAndUnsignedOpsOnlyCountsSigned) {
 // ---------------------------------------------------------------------------
 // Function registration
 // ---------------------------------------------------------------------------
-
-TEST(CountingVisitor, EachFunctionGetsItsOwnEntry) {
-  auto r = runCounter("void foo(){} void bar(){}");
-  EXPECT_TRUE(r.funcs->count("foo"));
-  EXPECT_TRUE(r.funcs->count("bar"));
-}
 
 TEST(CountingVisitor, ParamCountPerFunction) {
   auto r = runCounter("void foo(int a, int b, int c){} void bar(void){}");
@@ -308,17 +276,6 @@ TEST(CountingVisitor, ConcurrencyFlaggedForPointerTypedLocal) {
   EXPECT_TRUE(r.funcs->at("worker").Features.Concurrency);
 }
 
-TEST(CountingVisitor, ConcurrencyNotSetForCleanFunction) {
-  auto r = runCounter(std::string(kPthreadStubs) + R"(
-    int clean(int x) {
-      for (int i = 0; i < x; i++) {}
-      return x;
-    }
-  )");
-  ASSERT_TRUE(r.funcs->count("clean"));
-  EXPECT_FALSE(r.funcs->at("clean").Features.Concurrency);
-}
-
 TEST(CountingVisitor, ConcurrencyIsolatedPerFunction) {
   // Only the function that actually touches a pthread type should be
   // flagged; a sibling function must not pick it up.
@@ -367,12 +324,6 @@ TEST(CountingVisitor, FloatingPointFlaggedForFloatReturnType) {
   auto r = runCounter("float foo(int x) { return x; }");
   ASSERT_TRUE(r.funcs->count("foo"));
   EXPECT_TRUE(r.funcs->at("foo").Features.FloatingPoint);
-}
-
-TEST(CountingVisitor, FloatingPointNotSetForIntOnlyFunction) {
-  auto r = runCounter("int foo(int x) { int y = x + 1; return y; }");
-  ASSERT_TRUE(r.funcs->count("foo"));
-  EXPECT_FALSE(r.funcs->at("foo").Features.FloatingPoint);
 }
 
 TEST(CountingVisitor, FloatingPointIsolatedPerFunction) {

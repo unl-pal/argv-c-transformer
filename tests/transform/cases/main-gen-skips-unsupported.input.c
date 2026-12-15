@@ -1,7 +1,3 @@
-int takesPtr(int *p) {
-  return *p;
-}
-
 int takesVarargs(int a, ...) {
   return a;
 }

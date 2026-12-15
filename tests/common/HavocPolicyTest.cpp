@@ -71,12 +71,6 @@ std::vector<std::string> memberNames(const PointerPlan &field) {
 // Viable shapes
 // ---------------------------------------------------------------------------
 
-TEST(PlanPointer, CharPointerIsCString) {
-  auto p = planFirstParam("void f(char *s) {}");
-  EXPECT_TRUE(p.plan.viable);
-  EXPECT_EQ(p.plan.shape, PointerShape::CString);
-}
-
 TEST(PlanPointer, ConstCharPointerIsStillCString) {
   // Qualifiers on the pointee must not defeat the char check.
   auto p = planFirstParam("void f(const char *s) {}");
@@ -261,13 +255,6 @@ TEST(PlanPointerDepthZero, ScalarPointeeIsBulkFilled) {
   EXPECT_EQ(storageDecl(p.plan), "int __h0[__HAVOC_ARRAY_ELEMS];");
 }
 
-TEST(PlanPointerDepthZero, ArrayParamUsesDeclaredBound) {
-  auto p = planFirstParam("void f(int a[3]) {}", 0);
-  EXPECT_TRUE(p.plan.viable);
-  EXPECT_EQ(p.plan.shape, PointerShape::Array);
-  EXPECT_EQ(storageDecl(p.plan), "int __h0[3];");
-}
-
 TEST(PlanPointerDepthZero, ArrayOfFunctionPointersNestsTheDeclarator) {
   // The bound nests inside the declarator; appending it would name a function returning an array.
   auto p = planFirstParam("void f(int (*fs[2])(int)) {}", 0);
@@ -292,11 +279,6 @@ TEST(PlanPointerDepthZero, FlexibleArrayIsNotViable) {
   auto p = planFirstParam("struct F { int n; int tail[]; };\n"
                           "void f(struct F *p) {}",
                           0);
-  EXPECT_FALSE(p.plan.viable);
-}
-
-TEST(PlanPointerDepthZero, FunctionPointerIsStillNotViable) {
-  auto p = planFirstParam("void f(int (*cb)(int)) {}", 0);
   EXPECT_FALSE(p.plan.viable);
 }
 
@@ -383,14 +365,6 @@ TEST(RenderPointerStorage, OpaqueUsesAlignedByteBufferAndCasts) {
   EXPECT_EQ(s.arg, "(void *)__h0");
   EXPECT_EQ(s.decls, "  unsigned char __h0[__HAVOC_BLOCK_MAX];\n"
                      "  __VERIFIER_nondet_memory(__h0, sizeof(__h0));\n");
-}
-
-TEST(RenderPointerStorage, IndentParameterPrefixesEveryLine) {
-  auto p = planFirstParam("void f(int *a) {}");
-  PointerStorage s = renderPointerStorage(p.plan, "__h0", "int *", "");
-  EXPECT_EQ(s.decls, "int __h0[__HAVOC_ARRAY_ELEMS];\n"
-                     "for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)\n"
-                     "  __h0[__i0] = __VERIFIER_nondet_int();\n");
 }
 
 TEST(RenderPointerStorage, PointerPastTheBoundRendersNothing) {

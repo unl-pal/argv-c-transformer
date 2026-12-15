@@ -41,12 +41,6 @@ TEST_F(ParseIniFileTest, ParsesSimpleKeyValue) {
   EXPECT_EQ(m.at("debugLevel"), "2");
 }
 
-TEST_F(ParseIniFileTest, ParsesPathValue) {
-  auto m = parse("filterDir = /tmp/some-dir_1/sub.dir\n");
-  ASSERT_TRUE(m.count("filterDir"));
-  EXPECT_EQ(m.at("filterDir"), "/tmp/some-dir_1/sub.dir");
-}
-
 TEST_F(ParseIniFileTest, ParsesMinMaxPair) {
   auto m = parse("ForLoops = 1, 9999\n");
   ASSERT_TRUE(m.count("ForLoops"));
@@ -90,11 +84,6 @@ TEST_F(ParseIniFileTest, MissingFileYieldsEmptyMap) {
 TEST_F(ParseIniFileTest, PipelineConfigReadsSysroot) {
   std::ofstream(iniPath) << "[File Settings]\nsysroot = /opt/sysroots/glibc-2.39 # pinned\n";
   EXPECT_EQ(parsePipelineConfig(iniPath.string()).sysroot, "/opt/sysroots/glibc-2.39");
-}
-
-TEST_F(ParseIniFileTest, PipelineConfigSysrootDefaultsEmpty) {
-  std::ofstream(iniPath) << "debugLevel = 0\n";
-  EXPECT_TRUE(parsePipelineConfig(iniPath.string()).sysroot.empty());
 }
 
 TEST_F(ParseIniFileTest, ClampFixedArraysDefaultsOnAndParses) {

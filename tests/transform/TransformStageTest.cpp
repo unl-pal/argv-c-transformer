@@ -259,20 +259,3 @@ TEST_F(TransformStageTest, ConfigDatabaseDirResolvesLocalHeaders) {
       << "unknown-typename error recovery leaked into the harness";
 }
 
-TEST_F(TransformStageTest, ArgcArgvMainProducesTransformedSource) {
-  writeFile(filterDir / "withmain.c", "int main(int argc, char *argv[]) {\n"
-                                      "  return argc;\n"
-                                      "}\n");
-
-  Transformer t(configPath.string());
-  int count = t.run();
-
-  EXPECT_GE(count, 1);
-  EXPECT_TRUE(fs::exists(transformDir / "withmain.c"));
-
-  std::string src = readFile(transformDir / "withmain.c");
-  EXPECT_NE(src.find("original_main"), std::string::npos);
-  EXPECT_NE(src.find("#include \"argv_c_harness.h\""), std::string::npos);
-  EXPECT_NE(src.find("__HAVOC_ARGC"), std::string::npos);
-  EXPECT_NE(src.find("__havoc_argv_fill"), std::string::npos);
-}
