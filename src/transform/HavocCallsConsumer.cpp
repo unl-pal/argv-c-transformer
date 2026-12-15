@@ -32,12 +32,13 @@ clang::SourceLocation aboveLeadingComments(clang::SourceLocation loc,
   while (start > 0) {
     size_t prev = lineStart(start - 1);
     llvm::StringRef line = buf.slice(prev, start).trim();
-    if (line.starts_with("//")) {
-      start = prev;
-    } else if (line.ends_with("*/")) {
-      size_t open = buf.take_front(start).rfind("/*");
+    if (line.ends_with("*/")) { // before `//`: a block comment's lines may start with `//`
+      size_t close = buf.take_front(start).rfind("*/");
+      size_t open = buf.take_front(close).rfind("/*");
       if (open == llvm::StringRef::npos || !buf.slice(lineStart(open), open).trim().empty()) break;
       start = lineStart(open);
+    } else if (line.starts_with("//")) {
+      start = prev;
     } else {
       break;
     }
@@ -73,9 +74,11 @@ void HavocCallsConsumer::HandleTranslationUnit(clang::ASTContext &Context) {
     debugLog(2, "[transform] " + func->getNameAsString() +
                     (tainted ? " contains an unhavockable call; discarded"
                              : " body collapsed entirely to no-ops"));
-    if (!macroDefined) stripBody(_Rewriter, func); // a macro-expanded body can't be rewritten
+    if (!macroDefined) { // a macro-expanded body can't be rewritten, so its calls stay
+      stripBody(_Rewriter, func);
+      stripped.insert(func);
+    }
     _DiscardedFunctions->insert(func->getNameAsString());
-    stripped.insert(func);
   }
 
   // A helper goes right before its caller, where every type it names is already declared, and

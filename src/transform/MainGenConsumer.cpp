@@ -17,12 +17,38 @@
 #include <clang/AST/RecursiveASTVisitor.h>
 #include <clang/Basic/SourceManager.h>
 #include <clang/Lex/Lexer.h>
+#include <llvm/ADT/ArrayRef.h>
 #include <llvm/Support/Casting.h>
 #include <algorithm>
 #include <optional>
 #include <set>
 #include <string>
 #include <vector>
+
+namespace {
+
+// Removes @p range but not text inserted at its ends (a havoc helper above the function): the
+// Rewriter counts such text in the length yet starts the erase after it, overrunning the range.
+void removeKeepingInserts(clang::Rewriter &rewriter, clang::SourceRange range) {
+  clang::Rewriter::RewriteOptions opts;
+  opts.IncludeInsertsAtBeginOfRange = false;
+  opts.IncludeInsertsAtEndOfRange = false;
+  rewriter.RemoveText(range, opts);
+}
+
+// Whether a neighbouring top-level decl is spelled inside @p range: a tag defined in a prototype's
+// decl-specifier (`struct list {...} *list_new(void);`) or another declarator of the same group.
+bool sharesText(llvm::ArrayRef<clang::Decl *> decls, size_t i, clang::SourceRange range,
+                const clang::SourceManager &mgr) {
+  auto inside = [&](const clang::Decl *d) {
+    clang::SourceLocation loc = mgr.getExpansionLoc(d->getBeginLoc());
+    return !mgr.isBeforeInTranslationUnit(loc, mgr.getExpansionLoc(range.getBegin())) &&
+           !mgr.isBeforeInTranslationUnit(mgr.getExpansionLoc(range.getEnd()), loc);
+  };
+  return (i > 0 && inside(decls[i - 1])) || (i + 1 < decls.size() && inside(decls[i + 1]));
+}
+
+} // namespace
 
 MainGenConsumer::MainGenConsumer(std::shared_ptr<std::set<std::string>> discardedFunctions,
                                  std::shared_ptr<std::set<std::string>> neededFwdDecls,
@@ -36,9 +62,11 @@ void MainGenConsumer::HandleTranslationUnit(clang::ASTContext &Context) {
   std::set<const clang::FunctionDecl *> nonCallRefs =
       collectNonCallReferences(Context, *_DiscardedFunctions);
 
+  std::vector<clang::Decl *> topLevel(Context.getTranslationUnitDecl()->decls_begin(),
+                                      Context.getTranslationUnitDecl()->decls_end());
   std::vector<const clang::FunctionDecl *> defined;
-  for (clang::Decl *decl : Context.getTranslationUnitDecl()->decls()) {
-    const auto *func = llvm::dyn_cast<clang::FunctionDecl>(decl);
+  for (size_t i = 0; i < topLevel.size(); ++i) {
+    const auto *func = llvm::dyn_cast<clang::FunctionDecl>(topLevel[i]);
     if (!func || func->isImplicit() || !mgr.isInMainFile(func->getLocation()))
       continue; // implicit decls (e.g. log() named by `T *log;`, T unknown) have no text to remove
     if (func->isMain())
@@ -51,7 +79,9 @@ void MainGenConsumer::HandleTranslationUnit(clang::ASTContext &Context) {
     if (nonCallRefs.count(func->getCanonicalDecl())) continue;
     clang::SourceLocation semiLoc = clang::Lexer::findLocationAfterToken(
         func->getEndLoc(), clang::tok::semi, mgr, Context.getLangOpts(), false);
-    if (semiLoc.isValid()) _Rewriter.RemoveText(clang::SourceRange(func->getBeginLoc(), semiLoc));
+    clang::SourceRange prototype(func->getBeginLoc(), semiLoc);
+    if (semiLoc.isValid() && !sharesText(topLevel, i, prototype, mgr))
+      removeKeepingInserts(_Rewriter, prototype);
   }
 
   std::string harness;
@@ -59,7 +89,7 @@ void MainGenConsumer::HandleTranslationUnit(clang::ASTContext &Context) {
     if (_DiscardedFunctions->count(func->getNameAsString())) {
       // body is already `;`; keep that prototype if something still names the function
       if (!nonCallRefs.count(func->getCanonicalDecl()))
-        _Rewriter.RemoveText(func->getSourceRange());
+        removeKeepingInserts(_Rewriter, func->getSourceRange());
       debugLog(2, "[transform] " + func->getNameAsString() + " discarded; not harnessed");
       continue;
     }
