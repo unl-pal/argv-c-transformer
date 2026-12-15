@@ -31,7 +31,8 @@ struct Parsed {
 // classifies its declared (pre-decay) type. The ASTUnit is returned alongside
 // the plan because the plan's strings outlive nothing but the AST must stay
 // alive for the duration of the parse itself.
-Parsed planFirstParam(const std::string &code, unsigned depth = 1, const std::string &func = "f") {
+Parsed planFirstParam(const std::string &code, unsigned depth = 1, const std::string &func = "f",
+                      bool nullSlots = true) {
   Parsed p;
   p.ast = clang::tooling::buildASTFromCodeWithArgs(code, {"-xc"}, "test.c");
   EXPECT_NE(p.ast, nullptr) << "AST failed to build for:\n" << code;
@@ -43,6 +44,7 @@ Parsed planFirstParam(const std::string &code, unsigned depth = 1, const std::st
     if (!fn || fn->getNameAsString() != func || fn->param_empty()) continue;
     HavocBounds havoc;
     havoc.pointerDepth = depth;
+    havoc.nullTerminatePointerArrays = nullSlots;
     p.plan = planPointer(fn->getParamDecl(0)->getOriginalType(), ctx.getSourceManager(), havoc);
     return p;
   }
@@ -430,7 +432,7 @@ TEST(RenderPointerStorage, HeapMakesNestedStorageStatic) {
   auto p = planFirstParam("void f(char **argv) {}", 2);
   PointerStorage s = renderPointerStorage(p.plan, "__h0", "char **", "", StorageKind::Heap);
   EXPECT_EQ(s.decls.substr(0, s.decls.find('\n')),
-            "char **__h0 = malloc(sizeof(char *) * __HAVOC_ARRAY_ELEMS);");
+            "char **__h0 = malloc(sizeof(char *) * (__HAVOC_ARRAY_ELEMS + 1));");
   EXPECT_NE(s.decls.find("static char __h0_0[__HAVOC_ARRAY_ELEMS][__HAVOC_STR_MAX];"),
             std::string::npos);
   EXPECT_EQ(s.decls.find("sizeof(__h0)"), std::string::npos);
@@ -439,9 +441,46 @@ TEST(RenderPointerStorage, HeapMakesNestedStorageStatic) {
 TEST(RenderPointerStorage, StaticAppliesToEveryLevel) {
   auto p = planFirstParam("void f(char **argv) {}", 2);
   PointerStorage s = renderPointerStorage(p.plan, "__h0", "char **", "", StorageKind::Static);
-  EXPECT_EQ(s.decls.substr(0, s.decls.find('\n')), "static char *__h0[__HAVOC_ARRAY_ELEMS];");
+  EXPECT_EQ(s.decls.substr(0, s.decls.find('\n')), "static char *__h0[__HAVOC_ARRAY_ELEMS + 1];");
   EXPECT_NE(s.decls.find("static char __h0_0[__HAVOC_ARRAY_ELEMS][__HAVOC_STR_MAX];"),
             std::string::npos);
+}
+
+// ---------------------------------------------------------------------------
+// Storage whose elements are pointers gets a NULL past the counted elements.
+// ---------------------------------------------------------------------------
+
+TEST(RenderPointerStorage, PointerElementsEndInANullSlot) {
+  auto p = planFirstParam("void f(char **argv) {}", 2);
+  EXPECT_TRUE(p.plan.nullSlot);
+  PointerStorage s = renderPointerStorage(p.plan, "__h0", "char **", "");
+  EXPECT_EQ(s.decls, "char *__h0[__HAVOC_ARRAY_ELEMS + 1];\n"
+                     "char __h0_0[__HAVOC_ARRAY_ELEMS][__HAVOC_STR_MAX];\n"
+                     "for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)\n"
+                     "  __h0[__i0] = __havoc_cstring_fill(__h0_0[__i0], __HAVOC_STR_MAX);\n"
+                     "__h0[__HAVOC_ARRAY_ELEMS] = 0;\n");
+}
+
+TEST(RenderPointerStorage, NestedPointerArrayEndsEachRowInANullSlot) {
+  auto p = planFirstParam("struct cmd { int n; char **args; };\n"
+                          "void f(struct cmd *c) {}",
+                          3);
+  ASSERT_TRUE(p.plan.viable);
+  EXPECT_FALSE(p.plan.nullSlot); // its elements are records, not pointers
+  PointerStorage s = renderPointerStorage(p.plan, "__h0", "struct cmd *", "");
+  EXPECT_NE(s.decls.find("char *__h0_0[__HAVOC_ARRAY_ELEMS][__HAVOC_ARRAY_ELEMS + 1];"),
+            std::string::npos);
+  EXPECT_NE(s.decls.find("for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)\n"
+                         "  __h0_0[__i0][__HAVOC_ARRAY_ELEMS] = 0;\n"),
+            std::string::npos);
+}
+
+TEST(RenderPointerStorage, NullSlotsCanBeTurnedOff) {
+  auto p = planFirstParam("void f(char **argv) {}", 2, "f", false);
+  EXPECT_FALSE(p.plan.nullSlot);
+  PointerStorage s = renderPointerStorage(p.plan, "__h0", "char **", "");
+  EXPECT_EQ(s.decls.substr(0, s.decls.find('\n')), "char *__h0[__HAVOC_ARRAY_ELEMS];");
+  EXPECT_EQ(s.decls.find("[__HAVOC_ARRAY_ELEMS] = 0;"), std::string::npos);
 }
 
 TEST(RenderPointerStorage, NestedRecordGetsARowPerElement) {

@@ -58,9 +58,11 @@ struct PipelineConfig {
    * as __HAVOC_* macros, plus havocPointerDepth and havocFieldwise.
    */
   std::map<std::string, int> havoc = {
-      {"havocArgcMin", 1},    {"havocArgcMax", 4},    {"havocStrMax", 16},
-      {"havocBlockMax", 128}, {"havocArrayElems", 8}, {"havocPointerDepth", 2},
-      {"clampIntegers", 1},   {"havocFieldwise", 1},  {"clampFixedArrays", 1},
+      {"havocArgcMin", 1},     {"havocArgcMax", 4},
+      {"havocStrMax", 16},     {"havocBlockMax", 128},
+      {"havocArrayElems", 8},  {"havocPointerDepth", 2},
+      {"clampIntegers", 1},    {"havocFieldwise", 1},
+      {"clampFixedArrays", 1}, {"nullTerminatePointerArrays", 1},
   };
 
   std::string databaseDir;  ///< Input tree for the filter stage ("" = unset).
@@ -234,7 +236,8 @@ inline PipelineConfig parsePipelineConfig(const std::string &configFile) {
           workers = 0;
         }
       }
-    } else if (key == "clampIntegers" || key == "clampFixedArrays") {
+    } else if (key == "clampIntegers" || key == "clampFixedArrays" ||
+               key == "nullTerminatePointerArrays") {
       std::string v = trim(value);
       std::transform(v.begin(), v.end(), v.begin(), ::tolower);
       if (v == "true" || v == "1") {
@@ -289,5 +292,6 @@ inline HavocBounds havocBoundsFromConfig(const PipelineConfig &config) {
   havoc.clampIntegers = config.havoc.at("clampIntegers") != 0;
   havoc.clampFixedArrays = config.havoc.at("clampFixedArrays") != 0;
   havoc.fieldwise = config.havoc.at("havocFieldwise") != 0;
+  havoc.nullTerminatePointerArrays = config.havoc.at("nullTerminatePointerArrays") != 0;
   return havoc;
 }
