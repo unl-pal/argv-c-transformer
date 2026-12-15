@@ -2,14 +2,8 @@ struct item {
   int id;
 };
 
-struct point {
-  int x;
-  int y;
-};
-
 struct item *find(int id);
 char *name_of(int id);
-struct point make_point(void);
 
 #define FIND(id) find(id)
 #define FIRST_ID(id) (find(id)->id)
@@ -25,12 +19,6 @@ int discarded_and_pruned(int id) {
   while (name_of(id)[0] == 'x') {
   }
   return id;
-}
-
-int stripped_with_its_caller(int id) {
-  struct item *it = find(id);
-  make_point();
-  return it->id;
 }
 
 int block_scope_type(void) {

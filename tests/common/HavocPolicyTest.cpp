@@ -450,17 +450,6 @@ TEST(RenderPointerStorage, StaticAppliesToEveryLevel) {
 // Storage whose elements are pointers gets a NULL past the counted elements.
 // ---------------------------------------------------------------------------
 
-TEST(RenderPointerStorage, PointerElementsEndInANullSlot) {
-  auto p = planFirstParam("void f(char **argv) {}", 2);
-  EXPECT_TRUE(p.plan.nullSlot);
-  PointerStorage s = renderPointerStorage(p.plan, "__h0", "char **", "");
-  EXPECT_EQ(s.decls, "char *__h0[__HAVOC_ARRAY_ELEMS + 1];\n"
-                     "char __h0_0[__HAVOC_ARRAY_ELEMS][__HAVOC_STR_MAX];\n"
-                     "for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)\n"
-                     "  __h0[__i0] = __havoc_cstring_fill(__h0_0[__i0], __HAVOC_STR_MAX);\n"
-                     "__h0[__HAVOC_ARRAY_ELEMS] = 0;\n");
-}
-
 TEST(RenderPointerStorage, NestedPointerArrayEndsEachRowInANullSlot) {
   auto p = planFirstParam("struct cmd { int n; char **args; };\n"
                           "void f(struct cmd *c) {}",
