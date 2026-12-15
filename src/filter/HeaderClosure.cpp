@@ -489,11 +489,31 @@ void LocalHeaderPP::MacroDefined(const clang::Token &MacroNameTok,
 
 void LocalHeaderPP::MacroExpands(const clang::Token &MacroNameTok, const clang::MacroDefinition &MD,
                                  clang::SourceRange Range, const clang::MacroArgs *) {
+  recordUse(MacroNameTok, MD, Range.getBegin());
+}
+
+void LocalHeaderPP::Ifdef(clang::SourceLocation Loc, const clang::Token &MacroNameTok,
+                          const clang::MacroDefinition &MD) {
+  recordUse(MacroNameTok, MD, Loc);
+}
+
+void LocalHeaderPP::Ifndef(clang::SourceLocation Loc, const clang::Token &MacroNameTok,
+                           const clang::MacroDefinition &MD) {
+  recordUse(MacroNameTok, MD, Loc);
+}
+
+void LocalHeaderPP::Defined(const clang::Token &MacroNameTok, const clang::MacroDefinition &MD,
+                            clang::SourceRange Range) {
+  recordUse(MacroNameTok, MD, Range.getBegin());
+}
+
+void LocalHeaderPP::recordUse(const clang::Token &MacroNameTok, const clang::MacroDefinition &MD,
+                              clang::SourceLocation loc) {
   const clang::IdentifierInfo *id = MacroNameTok.getIdentifierInfo();
   const clang::MacroInfo *info = MD.getMacroInfo();
   if (!id || !info || !isLocalHeaderLoc(_Mgr, info->getDefinitionLoc())) return;
 
-  clang::SourceLocation expansion = _Mgr.getExpansionLoc(Range.getBegin());
+  clang::SourceLocation expansion = _Mgr.getExpansionLoc(loc);
   if (!expansion.isValid() || !_Mgr.isInMainFile(expansion)) return;
   _State->macroUses.emplace_back(id->getName().str(), expansion);
 }
