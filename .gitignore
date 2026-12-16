@@ -13,7 +13,5 @@ docs/tutorial/filtered-files/
 docs/tutorial/transformed-files/
 docs/tutorial/benchmark-files/
 
-# Local-only clang compatibility investigation (see docker/run.sh)
-/docker/
-/.dockerignore
+# Pinned sysroot (scripts/make-sysroot.sh)
 sysroot/
