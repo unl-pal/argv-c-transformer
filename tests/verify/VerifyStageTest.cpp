@@ -489,9 +489,11 @@ TEST_F(VerifyStageTest, PlainSourceFallsBackToTrivialUnreachCall) {
 TEST_F(VerifyStageTest, IntrinsicUseIsDiscarded) {
   writeFile(filterDir / "simd.c", "#include <emmintrin.h>\n"
                                   "int twice(int a) { return a + a; }\n");
+#if defined(__x86_64__) || defined(__i386__) // elsewhere __builtin_ia32_* is no builtin
   writeFile(filterDir / "builtin.c",
             "typedef double v2df __attribute__((__vector_size__(16)));\n"
             "int mask(double a) { v2df v = {a, a}; return __builtin_ia32_movmskpd(v); }\n");
+#endif
   writeFile(filterDir / "plain.c", "int thrice(int a) { return a * 3; }\n");
 
   int count = transformAndVerify();

@@ -85,6 +85,18 @@ bool isSpellable(clang::QualType type) {
   return true;
 }
 
+/**
+ * @brief True if @p type is spelled through @c __builtin_va_list, whatever the target lowers it
+ * to (an array of a compiler-internal record on x86_64, a @c char * on arm64 macOS).
+ */
+bool isVaList(clang::QualType type) {
+  while (const auto *typedefType = type->getAs<clang::TypedefType>()) {
+    if (typedefType->getDecl()->getName() == "__builtin_va_list") return true;
+    type = typedefType->getDecl()->getUnderlyingType();
+  }
+  return false;
+}
+
 bool classifyPointee(clang::QualType pointee, const clang::SourceManager &mgr, unsigned depth,
                      PointerPlan &plan);
 
@@ -442,6 +454,7 @@ PointerPlan planPointer(clang::QualType QT, const clang::SourceManager &mgr,
     return plan;
   }
   if (!isSpellable(QT)) return plan; // no name for the storage or the cast
+  if (isVaList(QT)) return plan;     // no nondet value stands in for an argument list
 
   if (havoc.pointerDepth == 0) { // typed storage, bulk-filled: pointers inside stay nondet bytes
     if (pointee->isAnyCharacterType()) {
