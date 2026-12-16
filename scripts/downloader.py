@@ -9,8 +9,9 @@ import csv
 import os
 import io
 import tarfile
-import requests
 import time
+import urllib.error
+import urllib.request
 import configparser
 
 # Defaults used when a setting is missing from the config file
@@ -73,13 +74,23 @@ def download_c_files(repo, dest_dir, headers):
     owner, name = repo.split("/")
     tarball_url = f"https://api.github.com/repos/{repo}/tarball"
 
-    response = None
+    content = None
     max_attempts = 4
     for attempt in range(1, max_attempts + 1):
         try:
-            response = requests.get(tarball_url, headers=headers, timeout=30)
+            request = urllib.request.Request(tarball_url, headers=headers)
+            with urllib.request.urlopen(request, timeout=30) as response:
+                content = response.read()
             break
-        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+        except urllib.error.HTTPError as e:  # subclass of URLError, so caught first
+            if e.code == 404:
+                print(f"Skipping {repo} - Not Accessible (404)")
+            elif e.code == 403:
+                print(f"Skipping {repo} - Rate Limited or Forbidden (403)")
+            else:
+                print(f"Skipping {repo} - HTTP {e.code}")
+            return 0
+        except (urllib.error.URLError, ConnectionError, TimeoutError) as e:
             if attempt == max_attempts:
                 print(f"Skipping {repo} - Connection failed after {max_attempts} attempts: {e}")
                 return 0
@@ -87,18 +98,8 @@ def download_c_files(repo, dest_dir, headers):
             print(f"  Retry {attempt}/{max_attempts - 1} for {repo} after error: {e} (waiting {wait}s)")
             time.sleep(wait)
 
-    if response.status_code == 404:
-        print(f"Skipping {repo} - Not Accessible (404)")
-        return 0
-    if response.status_code == 403:
-        print(f"Skipping {repo} - Rate Limited or Forbidden (403)")
-        return 0
-    if response.status_code != 200:
-        print(f"Skipping {repo} - HTTP {response.status_code}")
-        return 0
-
     count = 0
-    archive_bytes = io.BytesIO(response.content)
+    archive_bytes = io.BytesIO(content)
     with tarfile.open(fileobj=archive_bytes, mode="r:gz") as tar:
         for member in tar.getmembers():
             if not member.isfile():

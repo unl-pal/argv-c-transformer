@@ -291,13 +291,7 @@ means `clang` is not on `PATH`.
 ## Downloader (optional)
 
 The downloader fetches C source repositories from GitHub for use as pipeline
-input. First setup the environment and install the `GitPython` dependency:
-
-```sh
-python3 -m venv .venv
-source .venv/bin/activate
-pip install GitPython
-```
+input. It needs only Python 3's standard library.
 
 Downloader.py has its own config, separate from `settings.config` (which
 the filter/transform/verify/argv-c pipeline reads) since `argv-c` never
