@@ -63,10 +63,16 @@ bool isSizedPointee(clang::QualType pointee, const clang::SourceManager &mgr) {
 }
 
 /**
- * @brief False if @p type bottoms out in an anonymous tag with no typedef,
- * which has no spelling for a storage declaration or cast.
+ * @brief False if @p type bottoms out in an anonymous tag with no typedef, or in a
+ * compiler-internal tag (va_list's `__va_list_tag`), which has no spelling for a
+ * storage declaration or cast.
  */
 bool isSpellable(clang::QualType type) {
+  clang::QualType base = type.getCanonicalType();
+  while (base->isAnyPointerType() || base->isArrayType())
+    base = base->isAnyPointerType() ? base->getPointeeType()
+                                    : base->getAsArrayTypeUnsafe()->getElementType();
+  if (const clang::TagDecl *tag = base->getAsTagDecl(); tag && tag->isImplicit()) return false;
   while (!type->getAs<clang::TypedefType>()) {
     if (type->isAnyPointerType()) type = type->getPointeeType();
     else if (const clang::ArrayType *array = type->getAsArrayTypeUnsafe())
@@ -77,6 +83,18 @@ bool isSpellable(clang::QualType type) {
     }
   }
   return true;
+}
+
+/**
+ * @brief True if @p type is spelled through @c __builtin_va_list, whatever the target lowers it
+ * to (an array of a compiler-internal record on x86_64, a @c char * on arm64 macOS).
+ */
+bool isVaList(clang::QualType type) {
+  while (const auto *typedefType = type->getAs<clang::TypedefType>()) {
+    if (typedefType->getDecl()->getName() == "__builtin_va_list") return true;
+    type = typedefType->getDecl()->getUnderlyingType();
+  }
+  return false;
 }
 
 bool classifyPointee(clang::QualType pointee, const clang::SourceManager &mgr, unsigned depth,
@@ -103,10 +121,9 @@ bool addField(PointerPlan &parent, std::vector<const clang::FieldDecl *> path, c
   return true;
 }
 
-/**
- * @brief True if @p type, or any field reachable by value inside it, is a pointer.
- */
-bool holdsPointer(clang::QualType type, unsigned depth = 0) {
+} // namespace
+
+bool holdsPointer(clang::QualType type, unsigned depth) {
   while (const clang::ArrayType *array = type->getAsArrayTypeUnsafe())
     type = array->getElementType();
   if (type->isAnyPointerType()) return true;
@@ -118,6 +135,8 @@ bool holdsPointer(clang::QualType type, unsigned depth = 0) {
     if (holdsPointer(field->getType(), depth + 1)) return true;
   return false;
 }
+
+namespace {
 
 /**
  * @brief The nondet suffix a storage element or record field of @p type is
@@ -255,6 +274,16 @@ void useBulkFill(PointerPlan &plan) {
     useBulkFill(field);
 }
 
+/**
+ * @brief Sets @c nullSlot on @p plan and every plan beneath it whose elements are pointers.
+ */
+void addNullSlots(PointerPlan &plan) {
+  plan.nullSlot = std::any_of(plan.fields.begin(), plan.fields.end(),
+                              [](const PointerPlan &field) { return field.path.empty(); });
+  for (PointerPlan &field : plan.fields)
+    addNullSlots(field);
+}
+
 std::string elementCount(const PointerPlan &plan) {
   return storageElementCount(plan, HavocBounds{}).spelling(); // spelling ignores the bounds
 }
@@ -348,24 +377,30 @@ void fillFieldwise(const std::vector<FieldFill> &fills, const std::string &name,
  * field when @c plan.fieldwiseFill is set, else in bulk), and assigns every
  * pointer field in every element, recursing into fields first.
  *
- * @param heap Declare @c name as a pointer to @c malloc'd storage instead; @p outer must be empty.
+ * @param kind @c Heap declares @c name as a pointer to @c malloc'd storage; @p outer must be empty.
  */
 void renderStorage(const PointerPlan &plan, const std::string &name,
                    const std::vector<std::string> &outer, const std::string &indent,
-                   std::string &out, bool heap = false) {
+                   std::string &out, StorageKind kind = StorageKind::Stack) {
+  bool heap = kind == StorageKind::Heap;
   std::string count = elementCount(plan);
+  std::string allocated = plan.nullSlot ? count + " + 1" : count;
   std::string element = plan.shape == PointerShape::Opaque
                             ? "unsigned char" // alignment potentially an issue
                             : elementType(plan).getUnqualifiedType().getAsString();
-  std::string bytes = heap ? "sizeof(" + element + ") * " + count : "sizeof(" + name + ")";
+  std::string bytes =
+      heap ? "sizeof(" + element + ") * " + (plan.nullSlot ? "(" + allocated + ")" : count)
+           : "sizeof(" + name + ")";
   std::string decl = heap ? "*" + name : name;
   for (const std::string &dim : outer)
     decl += "[" + dim + "]";
-  if (!heap) decl += "[" + count + "]";
+  if (!heap) decl += "[" + allocated + "]";
   if (plan.shape == PointerShape::Opaque) decl = "unsigned char " + decl;
   else // appends an n-dimensional element's own bounds after ours
     elementType(plan).getUnqualifiedType().getAsStringInternal(decl, clang::LangOptions());
   if (heap) decl += " = malloc(" + bytes + ")";
+  else if (kind == StorageKind::Static)
+    decl = "static " + decl;
   out += indent + decl + ";\n";
   if (plan.shape == PointerShape::CString) return; // filled where it is referenced
 
@@ -381,7 +416,8 @@ void renderStorage(const PointerPlan &plan, const std::string &name,
     appendMemberAccess(field.path, lhs, loopDims);
 
     std::string storage = name + "_" + std::to_string(f);
-    renderStorage(field, storage, loopDims, indent, out);
+    renderStorage(field, storage, loopDims, indent, out,
+                  kind == StorageKind::Stack ? StorageKind::Stack : StorageKind::Static);
     std::string value = indexed(storage, loopDims.size());
     if (field.shape == PointerShape::CString)
       value = "__havoc_cstring_fill(" + value + ", __HAVOC_STR_MAX)";
@@ -389,6 +425,8 @@ void renderStorage(const PointerPlan &plan, const std::string &name,
       value = "(" + field.type.getAsString() + ")" + value;
     emitLooped(lhs + " = " + value, loopDims, indent, out);
   }
+  if (plan.nullSlot)
+    emitLooped(indexed(name, outer.size()) + "[" + count + "] = 0", outer, indent, out);
 }
 
 } // namespace
@@ -416,6 +454,7 @@ PointerPlan planPointer(clang::QualType QT, const clang::SourceManager &mgr,
     return plan;
   }
   if (!isSpellable(QT)) return plan; // no name for the storage or the cast
+  if (isVaList(QT)) return plan;     // no nondet value stands in for an argument list
 
   if (havoc.pointerDepth == 0) { // typed storage, bulk-filled: pointers inside stay nondet bytes
     if (pointee->isAnyCharacterType()) {
@@ -434,17 +473,18 @@ PointerPlan planPointer(clang::QualType QT, const clang::SourceManager &mgr,
 
   plan.viable = classifyPointee(pointee, mgr, havoc.pointerDepth, plan);
   if (!havoc.fieldwise) useBulkFill(plan); // viability is unaffected; only the fill changes
+  if (havoc.nullTerminatePointerArrays) addNullSlots(plan);
   return plan;
 }
 
 PointerStorage renderPointerStorage(const PointerPlan &plan, const std::string &name,
                                     const std::string &castType, const std::string &indent,
-                                    bool heap) {
+                                    StorageKind kind) {
   PointerStorage out;
   if (!plan.viable) return out;
   if (plan.shape != PointerShape::Opaque && elementType(plan).isNull()) return out;
 
-  renderStorage(plan, name, {}, indent, out.decls, heap);
+  renderStorage(plan, name, {}, indent, out.decls, kind);
   if (plan.shape == PointerShape::CString) {
     out.arg = "__havoc_cstring_fill(" + name + ", " + elementCount(plan) + ")";
   } else if (plan.shape == PointerShape::Opaque) {

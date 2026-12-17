@@ -39,6 +39,17 @@ static std::string provenanceComment(const std::string &marker) {
          argvCProjectUrl + "\n";
 }
 
+// x86 intrinsics are one compiler's builtins (<emmintrin.h> etc. are written in them), which
+// verifiers can't parse.
+static bool usesIntrinsics(const std::filesystem::path &path) {
+  static const std::regex include(R"(^[ \t]*#[ \t]*include[ \t]*[<"][^>"]*intrin\.h[>"])");
+  std::ifstream in(path);
+  for (std::string line; std::getline(in, line);)
+    if (line.find("__builtin_ia32_") != std::string::npos || std::regex_search(line, include))
+      return true;
+  return false;
+}
+
 Verifier::Verifier(std::string configFile, std::string inputPath) : configuration() {
   config = parsePipelineConfig(configFile);
   configuration.debugLevel = config.fileSettings.at("debugLevel");
@@ -77,6 +88,10 @@ bool Verifier::verifyFile(std::filesystem::path path) {
   }
   if (split.entries.empty()) {
     debugLog(1, "[verify] discarded (harness empty after re-check): " + path.string());
+    return false;
+  }
+  if (usesIntrinsics(path)) {
+    debugLog(1, "[verify] discarded (uses compiler intrinsics): " + path.string());
     return false;
   }
 
@@ -248,6 +263,8 @@ std::optional<std::string> Verifier::checkCompilable(std::filesystem::path path)
     if (standard[0] == 'c') { // Clang 21+ files case ranges under C2y, not GNU
       args.push_back("-Werror=gnu");
       args.push_back("-Werror=c2y-extensions");
+    } else { // GNU C allows an empty variadic argument; clang flags it even under gnu23
+      args.push_back("-Wno-variadic-macro-arguments-omitted");
     }
     diagnostics.clear();
     return runFrontendActionCheckingErrors(path.string(), args, *factory, &diagnostics);
@@ -316,6 +333,12 @@ void Verifier::writeBenchmarkTask(
 
   std::string inputFile = cPath.stem().string() + ".i";
   std::vector<BenchmarkProperty> properties = selectProperties(counts);
+  bool trivial = properties.empty();
+  if (trivial) { // main's `if (0) reach_error();` stub makes unreach-call trivially true
+    properties.push_back({"../properties/unreach-call.prp", true});
+    debugLog(1, "[verify] WARN: no properties selected, using trivial unreach-call for " +
+                    cPath.string());
+  }
 
   std::ofstream out(ymlPath);
   if (!out) {
@@ -327,21 +350,19 @@ void Verifier::writeBenchmarkTask(
       << "\n"
       << "input_files: '" << inputFile << "'\n"
       << "\n";
-  if (properties.empty()) {
-    out << "properties: []\n";
-  } else {
-    out << "properties:\n";
-    for (const BenchmarkProperty &prop : properties) {
-      out << "  - property_file: " << prop.propertyFile << "\n"
-          << "    expected_verdict: " << (prop.expectedVerdict ? "true" : "false") << "\n";
-    }
+  if (trivial)
+    out << "# No property selected from the code; unreach-call holds trivially via main's\n"
+        << "# `if (0) reach_error();` stub.\n";
+  out << "properties:\n";
+  for (const BenchmarkProperty &prop : properties) {
+    out << "  - property_file: " << prop.propertyFile << "\n"
+        << "    expected_verdict: " << (prop.expectedVerdict ? "true" : "false") << "\n";
   }
   out << "\n"
       << "options:\n"
       << "  language: C\n"
       << "  language_version: " << languageStandard << "\n"
       << "  data_model: LP64\n";
-  if (properties.empty()) debugLog(1, "[verify] WARN: no properties found for " + cPath.string());
 }
 
 namespace {

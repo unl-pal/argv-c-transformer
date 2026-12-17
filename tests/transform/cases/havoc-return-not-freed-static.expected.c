@@ -9,28 +9,40 @@
 
 
 
+static char *__havoc_ret0(void) {
+  static char __hret0[__HAVOC_STR_MAX];
+  return __havoc_cstring_fill(__hret0, __HAVOC_STR_MAX);
+}
+
 // Never freed: stack storage.
 int unfreed(int key) {
-  char __hret0[__HAVOC_STR_MAX];
-  char *s = __havoc_cstring_fill(__hret0, __HAVOC_STR_MAX);
+  char *s = __havoc_ret0();
   return s[0];
 }
 
 void release(char *p) { free(p); }
 
+static char *__havoc_ret1(void) {
+  static char __hret1[__HAVOC_STR_MAX];
+  return __havoc_cstring_fill(__hret1, __HAVOC_STR_MAX);
+}
+
 // Freed only inside another in-file function, whose call is havocked away.
 int freed_elsewhere(int key) {
-  char __hret1[__HAVOC_STR_MAX];
-  char *s = __havoc_cstring_fill(__hret1, __HAVOC_STR_MAX);
+  char *s = __havoc_ret1();
   int c = s[0];
   
   return c;
 }
 
+static char *__havoc_ret2(void) {
+  static char __hret2[__HAVOC_STR_MAX];
+  return __havoc_cstring_fill(__hret2, __HAVOC_STR_MAX);
+}
+
 // A different variable is freed.
 int other_freed(int key) {
-  char __hret2[__HAVOC_STR_MAX];
-  char *s = __havoc_cstring_fill(__hret2, __HAVOC_STR_MAX);
+  char *s = __havoc_ret2();
   char *t = malloc(4);
   int c = s[0];
   free(t);

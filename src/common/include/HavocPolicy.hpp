@@ -60,6 +60,7 @@ struct PointerPlan {
   bool viable = false;
   std::string fwdDecl;           ///< For an opaque pointee.
   std::optional<uint64_t> elems; ///< Element count to use instead of the shape's default.
+  bool nullSlot = false;         ///< One more element past the count, set to NULL.
   std::vector<PointerPlan>
       fields; ///< Pointers inside each element, assigned after the nondet fill.
   /// Fills that, with @c fields, cover every element; nullopt to fill in bulk with @c
@@ -75,6 +76,9 @@ struct PointerPlan {
  */
 PointerPlan planPointer(clang::QualType QT, const clang::SourceManager &mgr,
                         const HavocBounds &havoc);
+
+/// True if @p type, or any field reachable by value inside it, is a pointer.
+bool holdsPointer(clang::QualType type, unsigned depth = 0);
 
 /// @p plan's top-level element count when it is a literal (@c elems or a declared @c T[N]).
 std::optional<uint64_t> fixedElementCount(const PointerPlan &plan);
@@ -98,6 +102,13 @@ struct PointerStorage {
   std::string arg;
 };
 
+/// Where havocked storage lives.
+enum class StorageKind {
+  Stack,  ///< Automatic: valid only until its enclosing block ends.
+  Static, ///< Program lifetime, so a pointer to it may outlive the block it is declared in.
+  Heap,   ///< Top-level storage is @c malloc'd; nested storage is static.
+};
+
 /**
  * @brief Declares storage for a viable pointer plan and fills it with nondet
  * values, for use in statement position.
@@ -105,10 +116,8 @@ struct PointerStorage {
  * @param name     Unique local name for the storage; nested storage appends suffixes to it.
  * @param castType Cast applied only to the opaque byte buffer. Empty to omit.
  * @param indent   Leading whitespace for each emitted statement line.
- * @param heap     Allocate the top-level storage with @c malloc rather than on the stack; nested
- *                 storage stays on the stack.
  * @return The setup and argument; empty when the plan is not viable.
  */
 PointerStorage renderPointerStorage(const PointerPlan &plan, const std::string &name,
                                     const std::string &castType, const std::string &indent = "  ",
-                                    bool heap = false);
+                                    StorageKind kind = StorageKind::Stack);

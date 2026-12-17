@@ -161,8 +161,9 @@ more info.
 - `[Havoc Settings]` - bounds emitted as `__HAVOC_*` macros into each benchmark: `havocArgcMin`, `havocArgcMax`, `havocStrMax`, `havocBlockMax`, `havocArrayElems`, plus:
   - `clampIntegers` (default true): bound each integer param that indexes a pointer param so the index stays inside that pointer's storage, sized from the body's constant indices where it has them
   - `clampFixedArrays` (default true): also bound integer params that index a constant-size array, such as a local `buf[16]`, to its length
-  - `havocPointerDepth` (default 1): how many levels of pointers inside havocked storage get storage of their own; a function needing more is not harnessed; 0 = generic model, inner pointers left nondet
+  - `havocPointerDepth` (default 2): how many levels of pointers inside havocked storage get storage of their own; a function needing more is not harnessed; 0 = generic model, inner pointers left nondet
   - `havocFieldwise` (default true): typed per-field nondets; false = bulk `__VERIFIER_nondet_memory`; ignored at `havocPointerDepth=0`, which always bulk-fills
+  - `nullTerminatePointerArrays` (default true): storage whose elements are pointers (a `char **`) gets one NULL past its counted elements, as `argv[argc]` is, so code walking to a NULL sentinel stops; integer clamps still count only the real elements; ignored at `havocPointerDepth=0`
 - `[Stage Directories]` - `databaseDir`, `filterDir`, `transformDir`, `benchmarkDir`
 
 ## Reproducibility
@@ -290,13 +291,7 @@ means `clang` is not on `PATH`.
 ## Downloader (optional)
 
 The downloader fetches C source repositories from GitHub for use as pipeline
-input. First setup the environment and install the `GitPython` dependency:
-
-```sh
-python3 -m venv .venv
-source .venv/bin/activate
-pip install GitPython
-```
+input. It needs only Python 3's standard library.
 
 Downloader.py has its own config, separate from `settings.config` (which
 the filter/transform/verify/argv-c pipeline reads) since `argv-c` never

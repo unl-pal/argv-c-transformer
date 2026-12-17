@@ -33,7 +33,7 @@ namespace fs = std::filesystem;
 //                        generation -> verifier extern injection)
 //   <name>.expected.c  - the exact output the pipeline must produce
 //
-// A name ending in -depth<N> runs with havocPointerDepth N (default 1); one
+// A name ending in -depth<N> runs with havocPointerDepth N (default 2); one
 // ending in -bulk runs with havocFieldwise off; -fixed-off turns
 // clampFixedArrays off.
 //
@@ -85,16 +85,10 @@ TEST_P(TransformGolden, MatchesExpected) {
   std::string code = readFile(testCase.input);
   ASSERT_FALSE(code.empty()) << "could not read " << testCase.input;
 
-  // System headers need a usable clang resource dir; skip with a pointer at
-  // the misconfiguration rather than failing on a missing stddef.h.
   std::optional<std::string> resourceDir = getResourceDir();
-  if (code.find("#include <") != std::string::npos) {
-    if (!resourceDir) GTEST_SKIP() << "CLANG_RESOURCES not set; case needs system headers";
-    if (!fs::exists(fs::path(*resourceDir) / "include" / "stddef.h"))
-      GTEST_SKIP() << "CLANG_RESOURCES=" << *resourceDir
-                   << " has no include/stddef.h (stale after a clang upgrade?); "
-                      "re-export with: export CLANG_RESOURCES=$(clang -print-resource-dir)";
-  }
+  if (code.find("#include <") != std::string::npos &&
+      (!resourceDir || !fs::exists(fs::path(*resourceDir) / "include" / "stddef.h")))
+    GTEST_SKIP() << "no usable clang resource dir found; case needs system headers";
 
   std::vector<std::string> args = {"-xc"};
   if (resourceDir) args.push_back("-resource-dir=" + *resourceDir);

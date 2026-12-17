@@ -119,8 +119,9 @@ TEST_F(VerifyStageTest, PosixDeclRaisesLanguageVersionToGnu99) {
   GTEST_SKIP() << "relies on glibc's standard-gated declarations";
 #endif
   // Strict c99 defines __STRICT_ANSI__, so glibc hides POSIX declarations like strdup.
-  writeFile(filterDir / "dup.c", "#include <string.h>\n#include <stdlib.h>\n"
-                                 "int ok(int n) { char *s = strdup(\"x\"); free(s); return n > 4; }\n");
+  writeFile(filterDir / "dup.c",
+            "#include <string.h>\n#include <stdlib.h>\n"
+            "int ok(int n) { char *s = strdup(\"x\"); free(s); return n > 4; }\n");
 
   ASSERT_GE(transformAndVerify(), 1);
   ASSERT_TRUE(fs::exists(benchmarkDir / "dup__ok.i"));
@@ -135,6 +136,15 @@ TEST_F(VerifyStageTest, GnuExtensionRaisesLanguageVersionToGnu99) {
   ASSERT_GE(transformAndVerify(), 1);
   ASSERT_TRUE(fs::exists(benchmarkDir / "se__inc.i"));
   EXPECT_NE(readFile(benchmarkDir / "se__inc.yml").find("language_version: gnu99"),
+            std::string::npos);
+}
+
+TEST_F(VerifyStageTest, OmittedVariadicMacroArgumentsCompileUnderGnu) {
+  // Valid GNU C; clang flags it under c23-extensions even with -std=gnu23.
+  writeFile(filterDir / "dbg.c", "#define DBG(fmt, arg...) ((void)(fmt), ##arg)\n"
+                                 "int f(int a) { DBG(\"x\"); return a; }\n");
+  ASSERT_GE(transformAndVerify(), 1);
+  EXPECT_NE(readFile(benchmarkDir / "dbg__f.yml").find("language_version: gnu99"),
             std::string::npos);
 }
 
@@ -171,8 +181,7 @@ TEST_F(VerifyStageTest, StandardGatedLibraryDeclRaisesLanguageVersion) {
 
   ASSERT_GE(transformAndVerify(), 1);
   ASSERT_TRUE(fs::exists(benchmarkDir / "al__ok.i"));
-  EXPECT_NE(readFile(benchmarkDir / "al__ok.yml").find("language_version: c11"),
-            std::string::npos);
+  EXPECT_NE(readFile(benchmarkDir / "al__ok.yml").find("language_version: c11"), std::string::npos);
   EXPECT_NE(readFile(benchmarkDir / "al__ok.i").find("aligned_alloc ("), std::string::npos);
 }
 
@@ -458,9 +467,9 @@ TEST_F(VerifyStageTest, ArithmeticOnlySourceGetsOverflowNotTermination) {
   EXPECT_EQ(yml.find("termination.prp"), std::string::npos);
 }
 
-TEST_F(VerifyStageTest, PlainSourceGetsNoProperties) {
-  // No loop, no binary/unary arithmetic operator anywhere: neither property
-  // should be selected, and the benchmark should still be produced.
+TEST_F(VerifyStageTest, PlainSourceFallsBackToTrivialUnreachCall) {
+  // No loop, no arithmetic, no memory access: only main's `if (0) reach_error();`
+  // stub is left to check, so unreach-call is attached as trivially true.
   writeFile(filterDir / "flat.c", "int identity(int a) { return a; }\n");
 
   int count = transformAndVerify();
@@ -470,7 +479,29 @@ TEST_F(VerifyStageTest, PlainSourceGetsNoProperties) {
   std::string yml = readFile(benchmarkDir / "flat__identity.yml");
   EXPECT_EQ(yml.find("termination.prp"), std::string::npos);
   EXPECT_EQ(yml.find("no-overflow.prp"), std::string::npos);
-  EXPECT_NE(yml.find("properties: []\n"), std::string::npos);
+  EXPECT_NE(yml.find("# No property selected"), std::string::npos) << yml;
+  EXPECT_NE(yml.find("  - property_file: ../properties/unreach-call.prp\n"
+                     "    expected_verdict: true\n"),
+            std::string::npos)
+      << yml;
+}
+
+TEST_F(VerifyStageTest, IntrinsicUseIsDiscarded) {
+  writeFile(filterDir / "simd.c", "#include <emmintrin.h>\n"
+                                  "int twice(int a) { return a + a; }\n");
+#if defined(__x86_64__) || defined(__i386__) // elsewhere __builtin_ia32_* is no builtin
+  writeFile(filterDir / "builtin.c",
+            "typedef double v2df __attribute__((__vector_size__(16)));\n"
+            "int mask(double a) { v2df v = {a, a}; return __builtin_ia32_movmskpd(v); }\n");
+#endif
+  writeFile(filterDir / "plain.c", "int thrice(int a) { return a * 3; }\n");
+
+  int count = transformAndVerify();
+
+  EXPECT_EQ(count, 1);
+  EXPECT_FALSE(fs::exists(benchmarkDir / "simd__twice.yml"));
+  EXPECT_FALSE(fs::exists(benchmarkDir / "builtin__mask.yml"));
+  EXPECT_TRUE(fs::exists(benchmarkDir / "plain__thrice.yml"));
 }
 
 TEST_F(VerifyStageTest, PropertiesFollowTheHarnessedFunctionOnly) {

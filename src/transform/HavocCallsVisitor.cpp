@@ -100,6 +100,38 @@ std::optional<clang::CharSourceRange> rewritableSpelling(const clang::CallExpr *
   return range;
 }
 
+// True if E passes the address of a writable object holding a pointer (`&p`, a decayed
+// `char *arr[N]`). Havocking E drops the callee's writes, leaving that pointer uninitialized.
+bool passesPointerHoldingObject(const clang::CallExpr *E, clang::ASTContext &C) {
+  for (const clang::Expr *arg : E->arguments()) {
+    const clang::Expr *inner = arg->IgnoreParenCasts(); // also strips array-to-pointer decay
+    clang::QualType object;
+    if (const auto *addrOf = llvm::dyn_cast<clang::UnaryOperator>(inner);
+        addrOf && addrOf->getOpcode() == clang::UO_AddrOf)
+      object = addrOf->getSubExpr()->getType();
+    else if (inner->getType()->isArrayType())
+      object = inner->getType();
+    if (object.isNull() || C.getBaseElementType(object).isConstQualified()) continue;
+    if (holdsPointer(object)) return true;
+  }
+  return false;
+}
+
+// True if @p type names a typedef or tag declared inside a function, which a file-scope helper
+// returning it cannot spell.
+bool namesBlockScopeType(clang::QualType type) {
+  while (!type.isNull()) {
+    if (const auto *typedefType = type->getAs<clang::TypedefType>()) // before desugaring past it
+      if (typedefType->getDecl()->getDeclContext()->isFunctionOrMethod()) return true;
+    if (const clang::TagDecl *tag = type->getAsTagDecl())
+      return tag->getDeclContext()->isFunctionOrMethod();
+    if (!type->isAnyPointerType() && !type->isArrayType()) return false;
+    type = type->isArrayType() ? clang::QualType(type->getPointeeOrArrayElementType(), 0)
+                               : type->getPointeeType();
+  }
+  return false;
+}
+
 // Decides whether a call is havocked, and into what. nullopt leaves a genuine
 // library/verifier call alone; Mode::Reject also leaves the call's text alone
 // but marks it unhavockable, so the caller taints the enclosing function
@@ -127,6 +159,7 @@ std::optional<HavocAction> classifyCall(const clang::CallExpr *E, clang::ASTCont
       !(calleeType->isFunctionType() || calleeType->isFunctionPointerType() ||
         calleeType->isBlockPointerType()))
     return HavocAction{HavocAction::Mode::Reject, "", {}, {}};
+  if (passesPointerHoldingObject(E, C)) return HavocAction{HavocAction::Mode::Reject, "", {}, {}};
 
   clang::QualType returnType = E->getCallReturnType(C);
   if (returnType.isNull() || returnType.getTypePtrOrNull() == nullptr) return std::nullopt;
@@ -137,7 +170,7 @@ std::optional<HavocAction> classifyCall(const clang::CallExpr *E, clang::ASTCont
   } else if (std::optional<std::string> suffix = verifierSuffixForType(returnType)) {
     action.mode = HavocAction::Mode::Inline;
     action.replacement = "__VERIFIER_nondet_" + *suffix + "()";
-  } else if (returnType->isAnyPointerType()) {
+  } else if (returnType->isAnyPointerType() && !namesBlockScopeType(returnType)) {
     PointerPlan plan =
         planPointer(returnType, mgr, havoc); // storage/placement are the caller's job
     if (plan.viable) {
@@ -156,11 +189,8 @@ std::optional<HavocAction> classifyCall(const clang::CallExpr *E, clang::ASTCont
     action.text = clang::CharSourceRange::getTokenRange(E->getSourceRange());
     return action;
   }
-  // Inside a macro: rewrite where the call is spelled. Pointer storage has no statement there
-  // to hoist above.
   std::optional<clang::CharSourceRange> spelling = rewritableSpelling(E, C);
-  if (!spelling || action.mode == HavocAction::Mode::Pointer)
-    return HavocAction{HavocAction::Mode::Reject, "", {}, {}};
+  if (!spelling) return HavocAction{HavocAction::Mode::Reject, "", {}, {}};
   action.text = *spelling;
   return action;
 }
@@ -239,6 +269,16 @@ std::string locString(clang::SourceManager &mgr, clang::SourceLocation loc) {
   return std::string(presumed.getFilename()) + ":" + std::to_string(presumed.getLine());
 }
 
+/** @brief True if `S`'s text has a line that is a preprocessor directive. */
+bool spansDirective(const clang::Stmt *S, const clang::ASTContext &context) {
+  llvm::StringRef text =
+      clang::Lexer::getSourceText(clang::CharSourceRange::getTokenRange(S->getSourceRange()),
+                                  context.getSourceManager(), context.getLangOpts());
+  for (size_t nl = text.find('\n'); nl != llvm::StringRef::npos; nl = text.find('\n', nl + 1))
+    if (text.drop_front(nl + 1).ltrim(" \t").starts_with("#")) return true;
+  return false;
+}
+
 } // namespace
 
 // Anything not explicitly recognized is treated as side-effecting.
@@ -261,11 +301,6 @@ bool HavocCallsVisitor::isSideEffectFree(
     std::optional<HavocAction> action = classifyCall(CE, *_C, _Havoc);
     if (!action || action->mode == HavocAction::Mode::Reject)
       return false; // a rejected call is a real, unreplaced call: not pure
-    if (action->mode == HavocAction::Mode::Pointer) {
-      bool discarded = false;
-      hoistAnchor(CE, discarded); // pure only if the hoisted storage goes unused
-      return discarded;
-    }
     return true;
   }
   case clang::Stmt::UnaryOperatorClass: {
@@ -358,7 +393,8 @@ bool HavocCallsVisitor::VisitCallExpr(clang::CallExpr *E) {
       eraseStmt(E);
     return true;
   }
-  if (action->mode == HavocAction::Mode::Pointer) return havocPointerReturn(E, action->plan, where);
+  if (action->mode == HavocAction::Mode::Pointer)
+    return havocPointerReturn(E, action->plan, action->text, where);
 
   clang::SourceManager &mgr = _C->getSourceManager();
   if (!_RewrittenSpellings.insert(mgr.getFileOffset(action->text.getBegin())).second)
@@ -441,53 +477,57 @@ HavocCallsVisitor::freedLvalues(const clang::FunctionDecl *func) const {
   return freed;
 }
 
-const clang::Stmt *HavocCallsVisitor::hoistAnchor(const clang::CallExpr *E, bool &discarded) const {
-  discarded = false;
+bool HavocCallsVisitor::isDiscarded(const clang::CallExpr *E) const {
   clang::DynTypedNode node = clang::DynTypedNode::create(*E);
   while (true) {
     clang::DynTypedNodeList parents = _C->getParents(node);
-    if (parents.empty()) return nullptr;
-    const clang::DynTypedNode &parent = parents[0];
-    if (parent.get<clang::CompoundStmt>()) {
-      const clang::Stmt *anchor = node.get<clang::Stmt>();
-      if (!anchor) return nullptr;
-      if (const auto *asExpr = clang::dyn_cast<clang::Expr>(anchor))
-        discarded = asExpr->IgnoreParenImpCasts() == E;
-      return anchor;
+    if (parents.empty()) return false;
+    if (parents[0].get<clang::CompoundStmt>()) {
+      const auto *stmt = node.get<clang::Expr>();
+      return stmt && stmt->IgnoreParenImpCasts() == E;
     }
-    node = parent;
+    if (!parents[0].get<clang::ParenExpr>() && !parents[0].get<clang::ImplicitCastExpr>())
+      return false;
+    node = parents[0];
   }
 }
 
 bool HavocCallsVisitor::havocPointerReturn(clang::CallExpr *E, const PointerPlan &plan,
-                                           const std::string &where) {
-  bool discarded = false;
-  const clang::Stmt *anchor = hoistAnchor(E, discarded);
-  if (discarded) {
+                                           clang::CharSourceRange text, const std::string &where) {
+  bool inMacro = E->getBeginLoc().isMacroID() || E->getEndLoc().isMacroID();
+  if (!inMacro && isDiscarded(E)) {
     debugLog(4, "[transform] " + where + ": dropped discarded pointer call");
     eraseStmt(E);
     return true;
   }
-  if (!anchor) {
-    debugLog(2,
-             "[transform] " + where + ": pointer call has no statement to hoist above; left as-is");
-    return true;
-  }
+  const clang::FunctionDecl *func = enclosingFunction(E);
+  if (!func) return true;
+  clang::SourceManager &mgr = _C->getSourceManager();
+  if (!_RewrittenSpellings.insert(mgr.getFileOffset(text.getBegin())).second)
+    return true; // text shared by several expansions (a #define body, a twice-used macro arg)
 
+  unsigned id = _StubCounter++;
+  std::string helper = "__havoc_ret" + std::to_string(id);
   clang::QualType returnType = E->getCallReturnType(*_C);
-  std::string stub = "__hret" + std::to_string(_StubCounter++);
-  bool heap = resultIsFreed(E); // owned memory the code frees; stack would be an invalid free
-  PointerStorage store = renderPointerStorage(plan, stub, returnType.getAsString(),
-                                              /*indent=*/"", heap);
-
-  _Rewriter.ReplaceText(E->getSourceRange(),
-                        store.arg); // before the insert, which may share its start
-  _Rewriter.InsertText(anchor->getBeginLoc(), store.decls, /*InsertAfter=*/false,
-                       /*indentNewLines=*/true);
+  bool heap =
+      resultIsFreed(E); // owned memory the code frees; anything else would be an invalid free
+  PointerStorage store =
+      renderPointerStorage(plan, "__hret" + std::to_string(id), returnType.getAsString(), "  ",
+                           heap ? StorageKind::Heap : StorageKind::Static);
+  std::string signature = helper + "(void)";
+  returnType.getAsStringInternal(signature, _C->getPrintingPolicy());
+  clang::CharSourceRange funcRange = mgr.getExpansionRange(func->getSourceRange());
+  bool inFunction = !mgr.isBeforeInTranslationUnit(text.getBegin(), funcRange.getBegin()) &&
+                    !mgr.isBeforeInTranslationUnit(funcRange.getEnd(), text.getBegin());
+  _Helpers.push_back(
+      {func, helper,
+       "static " + signature + " {\n" + store.decls + "  return " + store.arg + ";\n}\n\n",
+       inFunction});
+  _Rewriter.ReplaceText(text, helper + "()");
 
   if (!plan.fwdDecl.empty()) _NeededFwdDecls->insert(plan.fwdDecl);
-  debugLog(4, "[transform] " + where + ": havocked pointer call -> " +
-                  (heap ? "heap (result freed) " : "stack ") + stub);
+  debugLog(4, "[transform] " + where + ": havocked pointer call -> " + helper +
+                  (heap ? " (heap: result freed)" : ""));
   return true;
 }
 
@@ -495,8 +535,7 @@ void HavocCallsVisitor::dropMacroSpelledCall(const clang::CallExpr *E,
                                              clang::CharSourceRange text) {
   clang::SourceManager &mgr = _C->getSourceManager();
   if (!_RewrittenSpellings.insert(mgr.getFileOffset(text.getBegin())).second) return;
-  bool discarded = false;
-  hoistAnchor(E, discarded);
+  bool discarded = isDiscarded(E);
   const char *after = mgr.getCharacterData(text.getEnd());
   unsigned skip = 0;
   while (after[skip] == ' ' || after[skip] == '\t')
@@ -528,6 +567,8 @@ bool HavocCallsVisitor::computeNoOp(const clang::Stmt *S) const {
   clang::SourceLocation begin = S->getBeginLoc();
   if (begin.isMacroID() || !_C->getSourceManager().isInMainFile(begin))
     return false; // unrewritable, so never vacuous
+  // erasing it could take one half of an #if with it; braces keep a compound's balanced
+  if (!clang::isa<clang::CompoundStmt>(S) && spansDirective(S, *_C)) return false;
 
   // pure AND contains our own rewrite - never an author's own dead code
   if (const auto *E = clang::dyn_cast<clang::Expr>(S))

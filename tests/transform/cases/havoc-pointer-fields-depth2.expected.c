@@ -49,10 +49,11 @@ int main(void) {
     name_len(__h0);
   }
   {
-    char *__h1[__HAVOC_ARRAY_ELEMS];
+    char *__h1[__HAVOC_ARRAY_ELEMS + 1];
     char __h1_0[__HAVOC_ARRAY_ELEMS][__HAVOC_STR_MAX];
     for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
       __h1[__i0] = __havoc_cstring_fill(__h1_0[__i0], __HAVOC_STR_MAX);
+    __h1[__HAVOC_ARRAY_ELEMS] = 0;
     first_arg(__h1);
   }
   if (0) reach_error();

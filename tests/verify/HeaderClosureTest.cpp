@@ -120,6 +120,33 @@ TEST_F(HeaderClosureTest, ObjectLikeMacroInArrayBoundIsReEmitted) {
   EXPECT_NE(out.find("char buf[BUFSIZE]"), std::string::npos) << out;
 }
 
+TEST_F(HeaderClosureTest, MacroOnlyTestedByConditionalsIsReEmitted) {
+  // #ifdef, #ifndef and defined() expand nothing, yet pick a branch: without the definitions the
+  // output would compile the other branches.
+  writeRepoFile("config.h", "#define HAVE_FAST 1\n"
+                            "#define HAVE_WIDE 1\n"
+                            "#define HAVE_DEBUG 1\n");
+  writeRepoFile("cfg.c", "#include \"config.h\"\n"
+                         "int pick(int n) {\n"
+                         "#ifdef HAVE_FAST\n"
+                         "  n += 1;\n"
+                         "#endif\n"
+                         "#if defined(HAVE_WIDE)\n"
+                         "  n += 2;\n"
+                         "#endif\n"
+                         "#ifndef HAVE_DEBUG\n"
+                         "  n += 4;\n"
+                         "#endif\n"
+                         "  return n;\n"
+                         "}\n");
+
+  std::string out = runPipeline("cfg.c", "pick");
+
+  ASSERT_GE(benchmarks(), 1) << "benchmark discarded; filtered output was:\n" << filtered();
+  for (const char *name : {"HAVE_FAST", "HAVE_WIDE", "HAVE_DEBUG"})
+    EXPECT_NE(out.find(std::string("#define ") + name + " 1"), std::string::npos) << out;
+}
+
 TEST_F(HeaderClosureTest, FunctionLikeMacroAndItsNestedMacroAreReEmitted) {
   // TRIPLE's body names SCALE, so re-emitting TRIPLE alone leaves the output
   // referencing an undefined identifier. The macro closure has to be transitive.
@@ -210,6 +237,79 @@ TEST_F(HeaderClosureTest, RecordWithTrailingDeclaratorIsEmittedOnce) {
   size_t first = filtered().find("struct cfg { int n; }");
   ASSERT_NE(first, std::string::npos) << filtered();
   EXPECT_EQ(filtered().find("struct cfg { int n; }", first + 1), std::string::npos) << filtered();
+}
+
+TEST_F(HeaderClosureTest, NestedHeaderDeclsPrecedeTheParentDeclsAfterTheirInclude) {
+  // zlib's shape: zlib.h includes zconf.h, then declares prototypes using its typedefs. The
+  // nested file is entered later, so its raw offsets sort after the parent's.
+  writeRepoFile("zconf.h", "typedef unsigned long uLong;\n");
+  writeRepoFile("zlib.h", "#include \"zconf.h\"\n"
+                          "uLong adler32(uLong adler);\n");
+  writeRepoFile("adler.c", "#include \"zlib.h\"\n"
+                           "uLong step(uLong a) { return adler32(a) + 1; }\n");
+
+  runPipeline("adler.c", "step");
+
+  ASSERT_GE(benchmarks(), 1) << "benchmark discarded; filtered output was:\n" << filtered();
+  size_t typedefAt = filtered().find("typedef unsigned long uLong;");
+  size_t protoAt = filtered().find("uLong adler32(uLong adler);");
+  ASSERT_NE(typedefAt, std::string::npos) << filtered();
+  ASSERT_NE(protoAt, std::string::npos) << filtered();
+  EXPECT_LT(typedefAt, protoAt) << filtered();
+}
+
+TEST_F(HeaderClosureTest, LibraryBuiltinDeclaredInLocalHeaderKeepsItsReturnType) {
+  // The canonical declaration of a library builtin is clang's implicit one, which spans only the
+  // name.
+  writeRepoFile("mymath.h", "double sqrt(double);\n");
+  writeRepoFile("root.c", "#include \"mymath.h\"\n"
+                          "double root(double x) { double r = sqrt(x); return r + 1.0; }\n");
+
+  runPipeline("root.c", "root");
+
+  EXPECT_NE(filtered().find("double sqrt(double);"), std::string::npos) << filtered();
+}
+
+TEST_F(HeaderClosureTest, EnumeratorInHeaderFieldArrayBoundIsInlined) {
+  // The field's type only keeps the evaluated bound; KEX_MAX lives in its TypeLoc.
+  writeRepoFile("conf.h", "enum { KEX_DH, KEX_RSA, KEX_MAX };\n"
+                          "typedef struct Conf { int kexlist[KEX_MAX]; int n; } Conf;\n");
+  writeRepoFile("ssh.c", "#include \"conf.h\"\n"
+                         "int first_kex(Conf *c) { return c->kexlist[0] + c->n; }\n");
+
+  std::string out = runPipeline("ssh.c", "first_kex");
+
+  ASSERT_GE(benchmarks(), 1) << "benchmark discarded; filtered output was:\n" << filtered();
+  EXPECT_NE(out.find("KEX_MAX };"), std::string::npos) << out;
+}
+
+TEST_F(HeaderClosureTest, LeadingByteOrderMarkIsDroppedBelowInsertedText) {
+  writeRepoFile("sizes.h", "#define BUFSIZE 64\n");
+  writeRepoFile("bom.c",
+                "\xEF\xBB\xBF#include \"sizes.h\"\n"
+                "int first(int n) { char buf[BUFSIZE]; buf[0] = (char)n; return buf[0]; }\n");
+
+  std::string out = runPipeline("bom.c", "first");
+
+  ASSERT_GE(benchmarks(), 1) << "benchmark discarded; filtered output was:\n" << filtered();
+  EXPECT_EQ(filtered().find("\xEF\xBB\xBF"), std::string::npos) << filtered();
+}
+
+TEST_F(HeaderClosureTest, IntrinsicHeaderInLocalHeaderIsReEmittedOnlyWhenNeeded) {
+  writeRepoFile("simd.h", "#include <emmintrin.h>\n"
+                          "#define SCALE 4\n"
+                          "typedef __m128i lanes;\n");
+  writeRepoFile("plain.c", "#include \"simd.h\"\n"
+                           "int scaled(int n) { return n * SCALE; }\n");
+  writeRepoFile("vec.c", "#include \"simd.h\"\n"
+                         "int nonnull(lanes *v) { return v != 0; }\n");
+
+  std::string plain = runPipeline("plain.c", "scaled");
+
+  ASSERT_GE(benchmarks(), 1) << "benchmark discarded; filtered output was:\n" << filtered();
+  EXPECT_EQ(filtered().find("intrin.h"), std::string::npos) << filtered();
+  std::string vec = readFile(filterDir / "vec.c");
+  EXPECT_NE(vec.find("#include <emmintrin.h>"), std::string::npos) << vec;
 }
 
 TEST_F(HeaderClosureTest, SystemIncludeReachedThroughLocalHeaderIsReEmitted) {
