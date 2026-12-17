@@ -50,6 +50,32 @@ flowchart LR
 
 ## Design Choices and Limitations
 
+### Caller Assumptions
+
+Wherever the harness chooses a value, it picks one a caller honouring the function's
+contract could pass. A bug that needs a caller outside that assumption is masked; the
+harness never plants a bug no real caller could trigger, so every border leans toward
+masking. A border that is a heuristic should be configurable; "none" in the last column
+marks a candidate for a setting.
+
+| Assumption | What it masks | Adjust |
+|---|---|---|
+| A pointer parameter is valid and non-NULL, and has storage of its own (no two parameters alias) | A NULL dereference of an unchecked parameter; bugs that need overlapping buffers | none |
+| Storage holds `__HAVOC_STR_MAX`, `__HAVOC_ARRAY_ELEMS` or `__HAVOC_BLOCK_MAX` elements, or a declared `T[N]` | An access past a size some caller could exceed | `havocStrMax`, `havocArrayElems`, `havocBlockMax`; the macros are also retunable in the benchmark |
+| A string parameter is null-terminated inside its buffer | A read past a missing terminator | none |
+| A constant index states the storage a caller provides: `p[99]` gives 100 elements | A caller passing less than the function indexes | none |
+| An integer parameter that indexes a pointer parameter stays inside its storage (`n < K - offset`) | A missing bounds check on `n` | `clampIntegers` |
+| An integer parameter that indexes a constant-size array stays inside it: `buf[n]` with `char buf[16]` gives `n < 16` | The classic overflow of the function's own buffer by an unchecked integer | `clampFixedArrays` |
+| A guard does not exempt an index: `n < 2 ? a[n] : f(n)` still clamps `n` | Bugs on the unguarded side for out-of-range `n` | only by turning the clamp off (`clampIntegers`, `clampFixedArrays`) |
+| A pointer inside storage points at storage of its own, up to the depth bound; past it the function is not harnessed | A NULL or dangling inner pointer | `havocPointerDepth` (0 leaves inner pointers as nondet bytes) |
+| `argc` is in range and each `argv` row is a terminated string of `__HAVOC_STR_MAX` bytes | Bugs at more or longer arguments | `havocArgcMin`, `havocArgcMax`, `havocStrMax` |
+| A havocked call returns valid storage, never NULL, and its writes to globals and out-parameters are dropped | Unhandled NULL returns; bugs that need the callee's side effects | none (see "Intraprocedural by Design") |
+| A havocked return the caller never frees owns no heap memory (it gets stack storage) | A callee that allocates a result its caller leaks | none (see "Memory Tracking") |
+
+Two boundaries go the other way and stay covered: a function that frees its pointer
+parameter, or returns memory `main` discards, is reported, because the caller's half of
+that contract isn't part of the benchmark (see "Memory Tracking").
+
 ### Supported Types
 
 Only C builtin primitives have `__VERIFIER_nondet_*` equivalents. The full set (defined in
@@ -70,16 +96,26 @@ Shapes" and "Pointer Depth" below). A function taking a non-viable pointer is
 body-stripped like any other. The filter gates on the same classifier the transform
 uses, so a pointer-param function survives filtering exactly when the harness can call it.
 
-An integer parameter alongside a pointer parameter is clamped rather than left as a raw
-nondet value: `MainGenConsumer::genCallHarness` bounds it with `if (n < 0 || n >= K)
-abort();` (the signedness check dropped for unsigned types), where `K` is the fewest
-elements in any pointer parameter's storage: `N` for a declared `T[N]`, else
-`__HAVOC_ARRAY_ELEMS` (a mix emits `(N < __HAVOC_ARRAY_ELEMS ? N : __HAVOC_ARRAY_ELEMS)`
-so the macro stays retunable). This
-sidesteps guessing which parameter is "the length" from its name — every integer is
-bounded by the element count of the storage that was actually declared for the pointer
-parameters, so a genuinely-undersized block can't be indexed out of bounds regardless of
-which parameter the callee treats as a length.
+### Index Usage
+
+Storage sizes and integer clamps come from how the function body indexes memory, not
+from parameter types or names. Each clamp is a caller assumption (see above).
+
+- **Only accesses with a bound count.** An access whose base or index isn't understood is
+  ignored rather than treated as a reason to distrust the rest; the clamps are best-effort,
+  not a sound account of every access.
+- **Constant indices grow storage.** `p[99]` gives `p` 100 elements, since any real
+  caller must supply that much. Evidence never shrinks storage below the default, since
+  an ignored access may reach further.
+- **An integer is clamped against what it indexes**: a pointer parameter's storage, or a
+  constant-size array's length (`clampFixedArrays`). Only a library call's `size_t`
+  arguments count as lengths. An index no value fits (`buf[n + 10]` into `char buf[4]`)
+  is left unclamped, so the overflow stays visible.
+- **Integers that index nothing stay unclamped**, and so does a bounding integer or pointer
+  the body raises, steps or reassigns: its index no longer measures from the value `main`
+  chose.
+- Aliases (`T *q = p;`) and byte-view casts (`(unsigned char *)p`) are not followed, so
+  their indices bound nothing.
 
 ### Pointer Shapes
 

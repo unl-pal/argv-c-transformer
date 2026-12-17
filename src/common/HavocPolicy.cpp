@@ -256,18 +256,7 @@ void useBulkFill(PointerPlan &plan) {
 }
 
 std::string elementCount(const PointerPlan &plan) {
-  switch (plan.shape) {
-  case PointerShape::Array:
-    return std::to_string(llvm::cast<clang::ConstantArrayType>(plan.type->getAsArrayTypeUnsafe())
-                              ->getSize()
-                              .getZExtValue());
-  case PointerShape::CString:
-    return "__HAVOC_STR_MAX";
-  case PointerShape::Opaque:
-    return "__HAVOC_BLOCK_MAX";
-  default:
-    return "__HAVOC_ARRAY_ELEMS";
-  }
+  return storageElementCount(plan, HavocBounds{}).spelling(); // spelling ignores the bounds
 }
 
 std::string loopVar(size_t i) { return "__i" + std::to_string(i); }
@@ -464,4 +453,24 @@ PointerStorage renderPointerStorage(const PointerPlan &plan, const std::string &
     out.arg = name;
   }
   return out;
+}
+
+std::optional<uint64_t> fixedElementCount(const PointerPlan &plan) {
+  if (plan.elems) return plan.elems;
+  if (plan.shape != PointerShape::Array) return std::nullopt;
+  return llvm::cast<clang::ConstantArrayType>(plan.type->getAsArrayTypeUnsafe())
+      ->getSize()
+      .getZExtValue();
+}
+
+ElementCount storageElementCount(const PointerPlan &plan, const HavocBounds &havoc) {
+  if (std::optional<uint64_t> fixed = fixedElementCount(plan)) return {*fixed, ""};
+  switch (plan.shape) {
+  case PointerShape::CString:
+    return {static_cast<uint64_t>(havoc.strMax), "__HAVOC_STR_MAX"};
+  case PointerShape::Opaque:
+    return {static_cast<uint64_t>(havoc.blockMax), "__HAVOC_BLOCK_MAX"};
+  default:
+    return {static_cast<uint64_t>(havoc.arrayElems), "__HAVOC_ARRAY_ELEMS"};
+  }
 }

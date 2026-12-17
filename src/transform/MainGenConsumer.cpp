@@ -7,6 +7,7 @@
 #include "DebugLog.hpp"
 #include "HarnessHeaderData.hpp"
 #include "HavocPolicy.hpp"
+#include "IndexUsage.hpp"
 #include "VerifierNames.hpp"
 
 #include <clang/AST/Decl.h>
@@ -16,6 +17,7 @@
 #include <clang/Basic/SourceManager.h>
 #include <clang/Lex/Lexer.h>
 #include <llvm/Support/Casting.h>
+#include <algorithm>
 #include <optional>
 #include <set>
 #include <string>
@@ -104,32 +106,54 @@ void MainGenConsumer::HandleTranslationUnit(clang::ASTContext &Context) {
 namespace {
 
 /**
- * @brief The bound integer params are clamped to: the fewest elements in any
- * viable pointer param's storage.
- *
- * A declared @c T[N] contributes N; every other shape contributes
- * @c __HAVOC_ARRAY_ELEMS, kept as the macro so the benchmark stays retunable.
+ * @brief Grows each pointer param's storage to the constant indices in @p usage;
+ * never below the shape's default, since other accesses may go unseen.
  */
-std::string clampBound(const std::vector<PointerPlan> &plans) {
-  std::optional<uint64_t> fewest;
-  bool unbounded = false;
-  for (const PointerPlan &plan : plans) {
-    if (!plan.viable) continue;
-    const auto *array =
-        plan.shape == PointerShape::Array
-            ? llvm::dyn_cast<clang::ConstantArrayType>(plan.type->getAsArrayTypeUnsafe())
-            : nullptr;
-    if (!array) {
-      unbounded = true;
+void sizeFromIndices(std::vector<PointerPlan> &plans, const IndexUsage &usage,
+                     const HavocBounds &havoc) {
+  for (auto [pos, need] : usage.minElems) {
+    PointerPlan &plan = plans[pos];
+    if (!plan.viable || plan.shape == PointerShape::Opaque) continue;
+    if (plan.shape == PointerShape::CString)
+      need += 1; // the fill terminates the last byte, so keep the indexed ones nondet
+    if (need > storageElementCount(plan, havoc).value) plan.elems = need;
+  }
+}
+
+/**
+ * @brief What an integer param must stay below for each index in @p links to
+ * stay inside its target: the tightest literal limit, and the tightest per
+ * macro, so the benchmark can still be retuned. A link with no room left is
+ * dropped: every value overflows, and a clamp would hide that.
+ */
+std::vector<std::string> linkLimits(const std::map<IndexTarget, int64_t> &links,
+                                    const std::vector<PointerPlan> &plans,
+                                    const HavocBounds &havoc) {
+  std::optional<int64_t> tightest;
+  std::vector<std::pair<std::string, int64_t>> macros; // macro -> largest offset
+  for (const auto &[target, offset] : links) {
+    if (!target.pointer && !havoc.clampFixedArrays) continue;
+    ElementCount count = target.pointer ? storageElementCount(plans[*target.pointer], havoc)
+                                        : ElementCount{target.elems, ""};
+    int64_t room = static_cast<int64_t>(count.value) - offset;
+    if (room <= 0) continue;
+    if (count.macro.empty()) {
+      tightest = std::min(tightest.value_or(room), room);
       continue;
     }
-    uint64_t size = array->getSize().getZExtValue();
-    if (!fewest || size < *fewest) fewest = size;
+    auto seen = std::find_if(macros.begin(), macros.end(),
+                             [&](const auto &macro) { return macro.first == count.macro; });
+    if (seen == macros.end()) macros.emplace_back(count.macro, offset);
+    else
+      seen->second = std::max(seen->second, offset);
   }
-  if (!fewest) return "__HAVOC_ARRAY_ELEMS";
-  std::string n = std::to_string(*fewest);
-  if (!unbounded) return n;
-  return "(" + n + " < __HAVOC_ARRAY_ELEMS ? " + n + " : __HAVOC_ARRAY_ELEMS)";
+  std::vector<std::string> limits;
+  if (tightest) limits.push_back(std::to_string(*tightest));
+  for (const auto &[macro, offset] : macros)
+    limits.push_back(offset == 0 ? macro
+                                 : "(" + macro + (offset > 0 ? " - " : " + ") +
+                                       std::to_string(offset > 0 ? offset : -offset) + ")");
+  return limits;
 }
 
 } // namespace
@@ -152,8 +176,10 @@ MainGenConsumer::HarnessCall MainGenConsumer::genCallHarness(const clang::Functi
     plans.push_back(plan);
   }
 
+  IndexUsage usage = analyzeIndexUsage(func, Context);
+  if (anyPointer) sizeFromIndices(plans, usage, _Havoc);
+
   unsigned counter = _LocalCounter;
-  std::string bound = clampBound(plans);
   for (size_t i = 0; i < plans.size(); ++i) {
     const clang::ParmVarDecl *parm = func->parameters()[i];
     clang::QualType declared = parm->getOriginalType();
@@ -169,14 +195,18 @@ MainGenConsumer::HarnessCall MainGenConsumer::genCallHarness(const clang::Functi
       continue;
     }
 
-    // clamp every integer rather than guessing which one is "the length"
-    if (_Havoc.clampIntegers && anyPointer && declared->isIntegerType() &&
-        !declared->isBooleanType() && !declared->isEnumeralType()) {
+    std::vector<std::string> limits;
+    if (_Havoc.clampIntegers && isIndexInteger(declared))
+      if (auto links = usage.links.find(i); links != usage.links.end())
+        limits = linkLimits(links->second, plans, _Havoc);
+    if (!limits.empty()) {
       std::string local = "__h" + std::to_string(counter++);
       call.prologue += "  " + declared.getUnqualifiedType().getAsString() + " " + local +
                        " = __VERIFIER_nondet_" + *suffix + "();\n  if (";
       if (declared->isSignedIntegerType()) call.prologue += local + " < 0 || ";
-      call.prologue += local + " >= " + bound + ") abort();\n";
+      for (size_t l = 0; l < limits.size(); ++l)
+        call.prologue += (l ? " || " : "") + local + " >= " + limits[l];
+      call.prologue += ") abort();\n";
       call.args += local;
       continue;
     }
