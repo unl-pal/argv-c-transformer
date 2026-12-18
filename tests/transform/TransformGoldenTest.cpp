@@ -30,7 +30,7 @@ namespace fs = std::filesystem;
 // Each test case is a pair of files in tests/transform/cases/:
 //   <name>.input.c     - source fed through the full TransformAction pipeline
 //                        (include stripping -> call havocking -> main
-//                        generation -> verifier extern injection)
+//                        generation -> argv_c_harness.h prelude)
 //   <name>.expected.c  - the exact output the pipeline must produce
 //
 // A name ending in -depth<N> runs with havocPointerDepth N (default 2); one

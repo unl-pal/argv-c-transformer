@@ -18,7 +18,7 @@ int main(void) {
     helper(__VERIFIER_nondet_int());
   }
   {
-    int argc = __HAVOC_ARGC();
+    int argc = __havoc_argc();
     original_main(argc, __havoc_argv_fill(argc));
   }
   if (0) reach_error();

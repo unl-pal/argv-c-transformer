@@ -31,7 +31,7 @@ struct transformConfigs {
   std::string sysroot;      ///< Config's system-header root ("" = unset; see configureSysroot).
   /**
    * Original repo tree the filtered files came from, used only to resolve
-   * quoted #includes to -I paths. Empty means no local-header resolution.
+   * quoted #includes to -iquote paths. Empty means no local-header resolution.
    */
   std::string databaseDir;
   /** Bounds MainGenConsumer emits as __HAVOC_* macros into each transformed file. */
@@ -42,10 +42,9 @@ struct transformConfigs {
  * @brief Top-level orchestrator for the transform step.
  *
  * Reads a config file, walks a directory tree of filtered C source files, and
- * runs the full Clang AST pipeline on each one: replacing dead calls with
- * `__VERIFIER_nondet_*`, injecting verifier declarations, and ensuring a
- * `main()` exists. Transformed output is written to transformDir under a
- * single flattened filename per input (see flattenedOutputPath).
+ * runs the full Clang AST pipeline on each one: havocking in-file calls with
+ * `__VERIFIER_nondet_*` values and generating a `main()` harness. Transformed output is written to
+ * transformDir under a single flattened filename per input (see flattenedOutputPath).
  *
  * Transform is purely source→source; benchmark finalization (metric
  * re-check, compile check, .yml task files, preprocessing) happens in the
@@ -166,7 +165,7 @@ private:
   int _totalProcessed = 0;
   /**
    * Header basename → directory index over databaseDir, built once in run()
-   * and used to resolve each file's quoted #includes to -I search paths.
+   * and used to resolve each file's quoted #includes to -iquote search paths.
    */
   std::optional<HeaderIndex> headerIndex;
   /** Input path → output path, for inputs whose flattened name collided. */

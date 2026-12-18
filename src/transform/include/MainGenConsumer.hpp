@@ -90,7 +90,7 @@ private:
   /**
    * @brief Builds the harness body that invokes the renamed {@code original_main}.
    *
-   * Synthesizes a nondet, bounded {@code argc} from {@code __HAVOC_ARGC()} and
+   * Synthesizes a nondet, bounded {@code argc} from {@code __havoc_argc()} and
    * a matching havocked {@code argv} from {@code __havoc_argv_fill()}, both
    * helpers defined in argv_c_harness.h.
    *

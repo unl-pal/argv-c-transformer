@@ -130,7 +130,7 @@ bool CountingVisitor::VisitDoStmt(clang::DoStmt *D) {
 }
 
 bool CountingVisitor::VisitBinaryOperator(clang::BinaryOperator *B) {
-  // Only signed overlfow is UB
+  // Only signed overflow is UB
   if (_mgr->isInMainFile(_mgr->getExpansionLoc(B->getOperatorLoc())) &&
       B->getType()->isSignedIntegerType()) {
     clang::BinaryOperator::Opcode op =

@@ -434,7 +434,7 @@ void LocalHeaderPP::InclusionDirective(clang::SourceLocation HashLoc, const clan
                                        llvm::StringRef, const clang::Module *, bool,
                                        clang::SrcMgr::CharacteristicKind FileType) {
   // Record how every included file was reached. Only use the first
-  // occurence of an include
+  // occurrence of an include
   if (File) {
     clang::OptionalFileEntryRef parent = _Mgr.getFileEntryRefForID(_Mgr.getFileID(HashLoc));
     _State->includedFrom.try_emplace(&File->getFileEntry(),
@@ -448,7 +448,7 @@ void LocalHeaderPP::InclusionDirective(clang::SourceLocation HashLoc, const clan
 
   if (_Mgr.isInMainFile(HashLoc)) {
     if (!localTarget) {
-      // add these includes to the closure in cases a def/decl neecds them
+      // add these includes to the closure in cases a def/decl needs them
       _State->systemIncludes.insert(FileName.str());
       return;
     }
@@ -555,7 +555,7 @@ void HeaderClosureConsumer::HandleTranslationUnit(clang::ASTContext &context) {
       collector.TraverseStmt(func->getBody());
       continue;
     }
-    // otherwise, dont traverse and remember its file range
+    // otherwise, don't traverse and remember its file range
     clang::SourceRange body = func->getBody()->getSourceRange();
     if (mgr.isInMainFile(body.getBegin()) && mgr.isInMainFile(body.getEnd()))
       rejectedBodies.emplace_back(mgr.getFileOffset(body.getBegin()),
@@ -593,7 +593,7 @@ void HeaderClosureConsumer::HandleTranslationUnit(clang::ASTContext &context) {
   clang::SourceLocation lastRange;
   for (const EmittedDecl &decl : emitted) {
     // A "typedef struct { ... } X;" yields both a RecordDecl and a TypedefDecl
-    // skip a typedef it its record was already emitted
+    // skip a typedef if its record was already emitted
     if (lastRange.isValid() && mgr.isBeforeInTranslationUnit(decl.begin, lastRange)) continue;
     lastRange = decl.end;
     declText += decl.text + "\n";

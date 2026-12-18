@@ -117,8 +117,8 @@ TEST(WorkerPool, RunawayChildHitsTheMemoryLimitAlone) {
 #endif
   Recorder rec;
   IsolatedWork work = rec.work([](const fs::path &) {
-    for (;;) { // touched so the allocation can't be elided
-      char *block = new char[64 << 20];
+    for (;;) {
+      char *volatile block = new char[64 << 20]; // volatile: an optimized build can't elide it
       std::memset(block, 1, 64 << 20);
     }
   });

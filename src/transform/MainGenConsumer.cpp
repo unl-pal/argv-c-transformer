@@ -255,7 +255,7 @@ std::string MainGenConsumer::genMainHarness(const clang::FunctionDecl *mainFn) {
   if (numParams == 0) return "  original_main();\n";
 
   std::string body;
-  body += "  int argc = __HAVOC_ARGC();\n";
+  body += "  int argc = __havoc_argc();\n";
   body += "  original_main(argc, __havoc_argv_fill(argc));\n";
   return body;
 }
