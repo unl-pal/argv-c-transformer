@@ -150,8 +150,8 @@ the two call sites can't drift:
   filled and null-terminated in bounds by `__havoc_cstring_fill`.
 - **`Array`** : a parameter spelled `T[N]`. `ParmVarDecl::getOriginalType()` preserves the
   pre-decay `ConstantArrayType`, so storage uses the declared bound `N` exactly rather than
-  a generic size. A `char[N]` is classified `CString` but keeps its declared
-  bound.
+  a generic size. A `char[N]` is classified `CString` and gets `N + 1` bytes, so the
+  terminator the fill writes sits past the declared ones and all `N` stay nondet.
 - **`Block`** : any other pointer to a sized type, no declared bound available →
   `T b[__HAVOC_ARRAY_ELEMS]`.
 - **`Record`** : a struct/union pointee defined in the main file →
