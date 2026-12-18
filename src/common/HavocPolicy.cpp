@@ -443,6 +443,7 @@ PointerPlan planPointer(clang::QualType QT, const clang::SourceManager &mgr,
     pointee = arrayType->getElementType();
     plan.shape = PointerShape::Array;
     plan.elems = arrayType->getSize().getZExtValue(); // kept when the shape becomes CString
+    if (pointee->isAnyCharacterType()) ++*plan.elems; // the fill's terminator sits past the bound
   } else if (QT->isAnyPointerType()) {
     pointee = QT->getPointeeType();
     plan.shape = PointerShape::Block;
