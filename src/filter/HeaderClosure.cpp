@@ -5,6 +5,7 @@
 #include "HeaderClosure.hpp"
 #include "BodyStrip.hpp"
 #include "DebugLog.hpp"
+#include "FeatureMacros.hpp"
 #include "StdHeaders.hpp"
 
 #include <algorithm>
@@ -635,7 +636,7 @@ void HeaderClosureConsumer::HandleTranslationUnit(clang::ASTContext &context) {
 
   std::vector<const MacroRecord *> macros;
   for (const std::string &name : neededMacros)
-    macros.push_back(&_State->localMacros.at(name));
+    if (!isFeatureTestMacro(name)) macros.push_back(&_State->localMacros.at(name));
   std::sort(macros.begin(), macros.end(), [&mgr](const MacroRecord *a, const MacroRecord *b) {
     return mgr.isBeforeInTranslationUnit(a->order, b->order);
   });
@@ -656,6 +657,8 @@ void HeaderClosureConsumer::HandleTranslationUnit(clang::ASTContext &context) {
 
   // --- emit ---------------------------------------------------------------
   std::string block;
+  for (const auto &[name, macro] : _State->localMacros) // must precede every system include
+    if (isFeatureTestMacro(name)) block += macro.text + "\n";
   for (const std::string &header : includes)
     block += "#include <" + header + ">\n";
   for (const MacroRecord *macro : macros)
@@ -669,6 +672,5 @@ void HeaderClosureConsumer::HandleTranslationUnit(clang::ASTContext &context) {
   debugLog(2, "[filter] header closure: " + std::to_string(includes.size()) + " include(s), " +
                   std::to_string(macros.size()) + " macro(s), " + std::to_string(emitted.size()) +
                   " declaration(s)");
-  // put it on line 1
-  _Rewriter.InsertTextBefore(mgr.translateLineCol(mgr.getMainFileID(), 1, 1), block + "\n");
+  _Rewriter.InsertTextBefore(topInsertLoc(mgr), block + "\n");
 }

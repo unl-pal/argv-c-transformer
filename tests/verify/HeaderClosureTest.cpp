@@ -505,3 +505,45 @@ TEST_F(HeaderClosureTest, RejectedFunctionBodyIsNotARoot) {
   // Reached only from the stripped body: not a root, so not inlined.
   EXPECT_EQ(out.find("struct BodyOnly"), std::string::npos) << out;
 }
+
+TEST_F(HeaderClosureTest, FeatureTestMacroFromLocalHeaderPrecedesSystemIncludes) {
+  writeRepoFile("config.h", "#define _GNU_SOURCE 1\n");
+  writeRepoFile("cwd.c", "#include \"config.h\"\n"
+                         "#include <unistd.h>\n"
+                         "#include <stdlib.h>\n"
+                         "int cwd_len(int extra) {\n"
+                         "  char *d = get_current_dir_name();\n"
+                         "  int n = d ? d[0] : 0;\n"
+                         "  free(d);\n"
+                         "  return n + extra;\n"
+                         "}\n");
+
+  std::string out = runPipeline("cwd.c", "cwd_len");
+
+  ASSERT_FALSE(out.empty()) << "benchmark was discarded; filtered source:\n" << filtered();
+  size_t define = out.find("#define _GNU_SOURCE 1");
+  ASSERT_NE(define, std::string::npos) << out;
+  EXPECT_LT(define, out.find("#include")) << out;
+}
+
+TEST_F(HeaderClosureTest, GeneratedTextGoesBelowTheFilesOwnFeatureTestMacros) {
+  writeRepoFile("limits.h", "#define LIMIT 8\n");
+  writeRepoFile("own.c", "#ifndef _GNU_SOURCE\n"
+                         "#define _GNU_SOURCE\n"
+                         "#endif\n"
+                         "#include \"limits.h\"\n"
+                         "#include <unistd.h>\n"
+                         "#include <stdlib.h>\n"
+                         "int cwd_len(int extra) {\n"
+                         "  char *d = get_current_dir_name();\n"
+                         "  int n = d ? d[0] : LIMIT;\n"
+                         "  free(d);\n"
+                         "  return n + extra;\n"
+                         "}\n");
+
+  std::string out = runPipeline("own.c", "cwd_len");
+
+  ASSERT_FALSE(out.empty()) << "benchmark was discarded; filtered source:\n" << filtered();
+  EXPECT_LT(out.find("#define _GNU_SOURCE"), out.find("#include")) << out;
+  EXPECT_LT(out.find("#endif"), out.find("#define LIMIT 8")) << out;
+}

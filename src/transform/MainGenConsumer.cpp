@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "MainGenConsumer.hpp"
+#include "FeatureMacros.hpp"
 
 #include "BodyStrip.hpp"
 #include "DebugLog.hpp"
@@ -131,7 +132,7 @@ void MainGenConsumer::HandleTranslationUnit(clang::ASTContext &Context) {
     fwdDecls += decl + ";\n";
   if (!fwdDecls.empty()) prelude += fwdDecls;
 
-  _Rewriter.InsertTextBefore(mgr.translateLineCol(mgr.getMainFileID(), 1, 1), prelude + "\n");
+  _Rewriter.InsertTextBefore(topInsertLoc(mgr), prelude + "\n");
 }
 
 namespace {
