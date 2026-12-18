@@ -442,6 +442,7 @@ PointerPlan planPointer(clang::QualType QT, const clang::SourceManager &mgr,
           llvm::dyn_cast_or_null<clang::ConstantArrayType>(QT->getAsArrayTypeUnsafe())) {
     pointee = arrayType->getElementType();
     plan.shape = PointerShape::Array;
+    plan.elems = arrayType->getSize().getZExtValue(); // kept when the shape becomes CString
   } else if (QT->isAnyPointerType()) {
     pointee = QT->getPointeeType();
     plan.shape = PointerShape::Block;
@@ -495,13 +496,7 @@ PointerStorage renderPointerStorage(const PointerPlan &plan, const std::string &
   return out;
 }
 
-std::optional<uint64_t> fixedElementCount(const PointerPlan &plan) {
-  if (plan.elems) return plan.elems;
-  if (plan.shape != PointerShape::Array) return std::nullopt;
-  return llvm::cast<clang::ConstantArrayType>(plan.type->getAsArrayTypeUnsafe())
-      ->getSize()
-      .getZExtValue();
-}
+std::optional<uint64_t> fixedElementCount(const PointerPlan &plan) { return plan.elems; }
 
 ElementCount storageElementCount(const PointerPlan &plan, const HavocBounds &havoc) {
   if (std::optional<uint64_t> fixed = fixedElementCount(plan)) return {*fixed, ""};
