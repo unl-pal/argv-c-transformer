@@ -7,7 +7,8 @@
 # No-fuss install, pinned to SV-COMP's environment by default: builds argv-c against
 # Clang 20 and fetches the pinned system headers (scripts/make-sysroot.sh), which
 # argv-c then finds on its own. Uses cmake, ninja and Clang 20 if already present,
-# else installs them via apt (Debian/Ubuntu) or Homebrew (macOS). Where neither can
+# else installs them via apt (Debian/Ubuntu) or Homebrew (macOS); on apt it also
+# installs the tools the header fetch needs (curl, binutils, zstd) when missing. Where neither can
 # provide Clang 20, it builds with the newest Clang 20+ on PATH and warns.
 #
 # Usage: ./scripts/install.sh [--prefix <dir>] [--any-clang] [--no-sysroot]
@@ -127,24 +128,29 @@ else
   sudo cmake --install build
 fi
 
+# The sysroot is kept in the repo, where the build-tree binaries (./build/filter etc.) look
+# for it, and copied beside the installed argv-c.
 sysroot_dir=""
 if [ "$want_sysroot" = 1 ]; then
   install_prefix="${prefix:-$(sed -n 's/^CMAKE_INSTALL_PREFIX:PATH=//p' build/CMakeCache.txt)}"
   sysroot_dir="$install_prefix/share/argv-c/sysroot/ubuntu-24.04-amd64"
+  repo_sysroot="$REPO_ROOT/sysroot/ubuntu-24.04-amd64"
+  if [ ! -d "$repo_sysroot" ]; then
+    echo "==> Fetching pinned sysroot"
+    if command -v apt-get >/dev/null 2>&1 &&
+      ! { command -v curl && command -v ar && command -v zstd; } >/dev/null 2>&1; then
+      sudo apt-get install -y curl binutils zstd
+    fi
+    bash scripts/make-sysroot.sh "$repo_sysroot"
+  fi
   if [ -d "$sysroot_dir" ]; then
     echo "==> Pinned sysroot already present at $sysroot_dir"
+  elif [ -n "$prefix" ]; then
+    mkdir -p "$(dirname "$sysroot_dir")"
+    cp -R "$repo_sysroot" "$sysroot_dir"
   else
-    echo "==> Fetching pinned sysroot"
-    staging="build/sysroot-staging"
-    rm -rf "$staging"
-    bash scripts/make-sysroot.sh "$staging"
-    if [ -n "$prefix" ]; then
-      mkdir -p "$(dirname "$sysroot_dir")"
-      mv "$staging" "$sysroot_dir"
-    else
-      sudo mkdir -p "$(dirname "$sysroot_dir")"
-      sudo mv "$staging" "$sysroot_dir"
-    fi
+    sudo mkdir -p "$(dirname "$sysroot_dir")"
+    sudo cp -R "$repo_sysroot" "$sysroot_dir"
   fi
 fi
 
@@ -157,7 +163,8 @@ fi
 
 if [ -n "$sysroot_dir" ]; then
   echo
-  echo "Pinned sysroot at $sysroot_dir; argv-c uses it automatically (sysroot=host opts out)."
+  echo "Pinned sysroot at $sysroot_dir (and $repo_sysroot for ./build binaries);"
+  echo "argv-c uses it automatically (sysroot=host opts out)."
 else
   echo
   echo "No pinned sysroot installed (--no-sysroot): argv-c uses the host's system headers and"

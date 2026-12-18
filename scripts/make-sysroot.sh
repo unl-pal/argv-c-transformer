@@ -10,8 +10,8 @@
 # Usage: scripts/make-sysroot.sh [outdir]   (default: <repo>/sysroot/ubuntu-24.04-amd64,
 #        where argv-c run from <repo>/build finds it without any configuration)
 #
-# Needs curl, ar, sha256sum (or shasum), and a tar that can read zstd (GNU tar >= 1.31, or
-# the zstd binary). Run it anywhere with network access and copy the result to
+# Needs curl, ar (binutils), sha256sum (or shasum), and zstd (the binary, which GNU tar also
+# shells out to, or a tar with zstd built in such as macOS's). Run it anywhere with network access and copy the result to
 # the machines that generate benchmarks; the output is host-independent.
 
 set -euo pipefail
@@ -27,6 +27,11 @@ PACKAGES=(
   "pool/main/libx/libxcrypt/libcrypt-dev_4.4.36-4build1_amd64.deb 2edff420ef80b4a3f3751e65c33423ef30e563122a58b759e4854ea8d84ba1b1"
   "pool/main/r/rpcsvc-proto/rpcsvc-proto_1.4.2-0ubuntu7_amd64.deb 7eb710fe148d224c159ddec1ceb0ba53ead52a80a6793dcdae1474acf20d8f71"
 )
+
+for tool in curl ar; do
+  command -v "$tool" >/dev/null 2>&1 ||
+    { echo "error: '$tool' is required but not installed" >&2; exit 1; }
+done
 
 if [[ -e "$OUT" ]]; then
   echo "error: $OUT already exists; remove it first" >&2
@@ -52,8 +57,11 @@ for entry in "${PACKAGES[@]}"; do
   (cd "$WORK" && ar x "$deb" data.tar.zst)
   if tar --zstd -tf "$WORK/data.tar.zst" >/dev/null 2>&1; then
     tar --zstd -xf "$WORK/data.tar.zst" -C "$WORK/root" ./usr/include
-  else
+  elif command -v zstd >/dev/null 2>&1; then
     zstd -dc "$WORK/data.tar.zst" | tar -xf - -C "$WORK/root" ./usr/include
+  else
+    echo "error: cannot unpack zstd archives; install 'zstd'" >&2
+    exit 1
   fi
   rm "$WORK/data.tar.zst" "$deb"
 done
