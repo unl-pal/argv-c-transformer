@@ -30,16 +30,7 @@
 #include <string>
 #include <vector>
 
-/** @brief Aborts if built against Clang < 20: older versions miss APIs this project relies on and
- * have caused AST-traversal crashes. */
-inline void checkClangVersion() {
-  if (CLANG_VERSION_MAJOR < 20) {
-    std::cerr << "Error: built against Clang " << CLANG_VERSION_STRING
-              << ", but Clang 20 or newer is required. "
-              << "Specify the Clang version for CMake per README.md." << std::endl;
-    std::exit(1);
-  }
-}
+static_assert(CLANG_VERSION_MAJOR >= 20, "argv-c needs Clang 20 or newer; see README.md");
 
 /** @brief Runs a shell command, returns its stdout stripped of the trailing newline, or nullopt if
  * it couldn't run or produced no output. */

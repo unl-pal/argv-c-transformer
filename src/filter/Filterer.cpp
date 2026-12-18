@@ -198,7 +198,7 @@ int Filterer::run() {
   debugLog(1, "[filter] found " + std::to_string(filesFound) + " .c file(s)");
 
   // Built once and reused for every file below, so resolving local
-  // #includes to -I paths doesn't re-walk databaseDir per file.
+  // #includes to -iquote paths doesn't re-walk databaseDir per file.
   headerIndex.emplace(configuration.databaseDir);
 
   int passed = 0;

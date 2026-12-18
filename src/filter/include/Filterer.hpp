@@ -148,7 +148,7 @@ private:
 
   /**
    * Header basename → directory index over databaseDir, built once in run()
-   * and used to resolve each file's quoted #includes to -I search paths.
+   * and used to resolve each file's quoted #includes to -iquote search paths.
    */
   std::optional<HeaderIndex> headerIndex;
 };

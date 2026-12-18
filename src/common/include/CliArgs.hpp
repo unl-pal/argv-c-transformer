@@ -56,7 +56,7 @@ inline std::optional<CliInvocation> parseCliArgs(int argc, char **argv) {
 }
 
 /**
- * @brief Prints the shared usage message for the filter/transform/full tools.
+ * @brief Prints the usage message shared by all four binaries.
  *
  * @param toolName Binary name to show in the examples (e.g. "filter").
  */
@@ -68,7 +68,7 @@ inline void printUsage(const std::string &toolName) {
             << "defaults are used and output goes to <name>-filtered/ etc. in the\n"
             << "working directory. If both are given, the input path always wins\n"
             << "over the config file's directory settings, both the repo it\n"
-            << "reads from and the derived <name>-filtered/ etc. output name."
+            << "reads from and the derived <name>-filtered/ etc. output name.\n"
             << "Examples:\n"
             << "  ./build/" << toolName << " path/to/repo\n"
             << "  ./build/" << toolName << " foo.c\n"

@@ -14,7 +14,6 @@
 #include <string>
 
 int main(int argc, char **argv) {
-  checkClangVersion();
   std::optional<CliInvocation> invocation = parseCliArgs(argc, argv);
   if (!invocation) {
     printUsage("argv-c");

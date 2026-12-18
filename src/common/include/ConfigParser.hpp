@@ -14,6 +14,7 @@
 #include <map>
 #include <optional>
 #include <regex>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -146,11 +147,28 @@ inline std::optional<std::pair<int, int>> parseComplexityValue(const std::string
   }
 }
 
+/** @brief Parses a config boolean: true/false in any case, or 1/0. */
+inline std::optional<bool> parseBool(const std::string &value) {
+  std::string v = trim(value);
+  std::transform(v.begin(), v.end(), v.begin(), ::tolower);
+  if (v == "true" || v == "1") return true;
+  if (v == "false" || v == "0") return false;
+  return std::nullopt;
+}
+
+/** @brief Config keys holding a boolean, in whichever section's map stores them. */
+inline bool isBoolKey(const std::string &key) {
+  static const std::set<std::string> keys = {"keepCompilesOnly", "cleanOutput",
+                                             "clampIntegers",    "clampFixedArrays",
+                                             "havocFieldwise",   "nullTerminatePointerArrays"};
+  return keys.count(key) != 0;
+}
+
 /**
  * @brief Parses the INI-style properties file into a PipelineConfig.
  *
- * All keys any stage understands are interpreted here, so a typo'd key warns
- * exactly once regardless of which binary runs. Downloader.py-only keys
+ * All keys any stage understands are interpreted here. A bad key or value warns
+ * once per file per process, however many stages parse it. Downloader.py-only keys
  * (`[Downloader]`'s `csv`, `projectCount`, etc.) are not recognised here and
  * will warn as unknown; Downloader.py reads its own section separately.
  *
@@ -164,32 +182,36 @@ inline PipelineConfig parsePipelineConfig(const std::string &configFile) {
     std::cerr << "Config file not found: " << configFile << " - using defaults" << std::endl;
     return config;
   }
+  static std::set<std::string> seenFiles;
+  bool firstParse = seenFiles.insert(configFile).second;
+  std::ostream nowhere(nullptr);
+  std::ostream &warn = firstParse ? std::cerr : nowhere;
 
   for (const auto &[key, value] : parseIniFile(configFile)) {
     if (key == "FileLoC") {
       std::optional<std::pair<int, int>> range = parseComplexityValue(value);
       if (range && range->first > range->second) {
-        std::cerr << "Warning: 'FileLoC' has min (" << range->first << ") greater than max ("
-                  << range->second << ") - ignoring value '" << value << "'" << std::endl;
+        warn << "Warning: 'FileLoC' has min (" << range->first << ") greater than max ("
+             << range->second << ") - ignoring value '" << value << "'" << std::endl;
       } else if (range) {
         config.fileSettings.at("minFileLoC") = range->first;
         config.fileSettings.at("maxFileLoC") = range->second;
       } else {
-        std::cerr << "Warning: 'FileLoC' expects 'min,max', 'min', or ',max' - ignoring value '"
-                  << value << "'" << std::endl;
+        warn << "Warning: 'FileLoC' expects 'min,max', 'min', or ',max' - ignoring value '" << value
+             << "'" << std::endl;
       }
     } else if (config.complexity.count(key)) {
       std::optional<std::pair<int, int>> range = parseComplexityValue(value);
       if (range && range->first > range->second) {
-        std::cerr << "Warning: complexity key '" << key << "' has min (" << range->first
-                  << ") greater than max (" << range->second << ") - ignoring value '" << value
-                  << "'" << std::endl;
+        warn << "Warning: complexity key '" << key << "' has min (" << range->first
+             << ") greater than max (" << range->second << ") - ignoring value '" << value << "'"
+             << std::endl;
       } else if (range) {
         config.complexity.at(key) = *range;
       } else {
-        std::cerr << "Warning: complexity key '" << key
-                  << "' expects 'min,max', 'min', or ',max' - ignoring value '" << value << "'"
-                  << std::endl;
+        warn << "Warning: complexity key '" << key
+             << "' expects 'min,max', 'min', or ',max' - ignoring value '" << value << "'"
+             << std::endl;
       }
     } else if (config.features.count(key)) {
       std::string v = trim(value);
@@ -201,65 +223,32 @@ inline PipelineConfig parsePipelineConfig(const std::string &configFile) {
       } else if (v == "ignore" || v.empty()) {
         config.features.at(key) = FeatureGate::Ignore;
       } else {
-        std::cerr << "Warning: unrecognised gate '" << value << "' for feature '" << key
-                  << "' - ignoring" << std::endl;
+        warn << "Warning: unrecognised gate '" << value << "' for feature '" << key
+             << "' - ignoring" << std::endl;
       }
-    } else if (config.fileSettings.count(key)) {
+    } else if (isBoolKey(key)) {
+      std::map<std::string, int> &section =
+          config.fileSettings.count(key) ? config.fileSettings : config.havoc;
+      if (std::optional<bool> parsed = parseBool(value)) section.at(key) = *parsed;
+      else
+        warn << "Warning: '" << key << "' expects true or false - ignoring value '" << value << "'"
+             << std::endl;
+    } else if (config.fileSettings.count(key) || config.havoc.count(key)) {
+      std::map<std::string, int> &section =
+          config.fileSettings.count(key) ? config.fileSettings : config.havoc;
+      int parsed = -1;
       try {
-        config.fileSettings.at(key) = std::stoi(value);
+        parsed = std::stoi(value);
       } catch (...) {
       }
-      if (value == "false" || value == "False") {
-        config.fileSettings.at(key) = 0;
-      } else if (value == "true" || value == "True") {
-        config.fileSettings.at(key) = 1;
-      }
-      if (key == "debugLevel") {
-        int &level = config.fileSettings.at(key);
-        if (level < 0 || level > 4) {
-          std::cerr << "Warning: 'debugLevel' expects 0-4 - clamping value '" << value << "'"
-                    << std::endl;
-          level = std::clamp(level, 0, 4);
-        }
-      } else if (key == "nproc") {
-        int &workers = config.fileSettings.at(key);
-        if (workers < 0) {
-          std::cerr << "Warning: 'nproc' expects a non-negative count (0 = auto) - ignoring value '"
-                    << value << "'" << std::endl;
-          workers = 0;
-        }
-      } else if (key == "nproc") {
-        int &workers = config.fileSettings.at(key);
-        if (workers < 0) {
-          std::cerr << "Warning: 'nproc' expects a non-negative count (0 = auto) - ignoring value '"
-                    << value << "'" << std::endl;
-          workers = 0;
-        }
-      }
-    } else if (key == "clampIntegers" || key == "clampFixedArrays" ||
-               key == "nullTerminatePointerArrays") {
-      std::string v = trim(value);
-      std::transform(v.begin(), v.end(), v.begin(), ::tolower);
-      if (v == "true" || v == "1") {
-        config.havoc.at(key) = 1;
-      } else if (v == "false" || v == "0") {
-        config.havoc.at(key) = 0;
+      if (parsed < 0) {
+        warn << "Warning: '" << key << "' expects a non-negative integer - ignoring value '"
+             << value << "'" << std::endl;
+      } else if (key == "debugLevel" && parsed > 4) {
+        warn << "Warning: 'debugLevel' expects 0-4 - clamping value '" << value << "'" << std::endl;
+        section.at(key) = 4;
       } else {
-        std::cerr << "Warning: '" << key << "' expects true or false - ignoring value '" << value
-                  << "'" << std::endl;
-      }
-    } else if (config.havoc.count(key)) {
-      try {
-        int parsed = value == "true" || value == "True"     ? 1
-                     : value == "false" || value == "False" ? 0
-                                                            : std::stoi(value);
-        if (parsed < 0) {
-          std::cerr << "Warning: '" << key << "' expects a non-negative count - ignoring value '"
-                    << value << "'" << std::endl;
-        } else {
-          config.havoc.at(key) = parsed;
-        }
-      } catch (...) {
+        section.at(key) = parsed;
       }
     } else if (key == "databaseDir") {
       config.databaseDir = value;
@@ -272,7 +261,7 @@ inline PipelineConfig parsePipelineConfig(const std::string &configFile) {
     } else if (key == "sysroot") {
       config.sysroot = value;
     } else {
-      std::cerr << "Unknown config key: " << key << std::endl;
+      warn << "Warning: unknown config key '" << key << "' - ignored" << std::endl;
     }
   }
   return config;

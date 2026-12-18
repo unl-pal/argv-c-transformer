@@ -26,7 +26,6 @@ extern long long __VERIFIER_nondet_longlong(void);
 extern unsigned long long __VERIFIER_nondet_ulonglong(void);
 extern float __VERIFIER_nondet_float(void);
 extern double __VERIFIER_nondet_double(void);
-extern size_t __VERIFIER_nondet_size_t(void);
 
 /* Fills [mem, mem+size) with nondet bytes. Standard SV-Comp function
  * defined here per the rules' own reference implementation, since not
@@ -40,7 +39,7 @@ void __VERIFIER_nondet_memory(void *mem, size_t size) {
 
 /* SV-Comp's unreach-call property is checked against reachability of this
  * exact function; AssertRewriter rewrites assert(cond) to
- * `if (!(cond)) reach_error();`. */
+ * `((cond) ? (void)0 : reach_error())`. */
 void reach_error(void) { assert(0); }
 
 /* Havocked C string storage: null-terminated nondet_memory.
@@ -54,7 +53,7 @@ static inline char *__havoc_cstring_fill(char *buf, size_t cap) {
 }
 
 /* Bounds on synthesized symbolic state (__HAVOC_ARGC_MIN/MAX, __HAVOC_STR_MAX,
- * __HAVOC_BLOCK_MAX) are NOT defined here. Instead they are emitted per
+ * __HAVOC_BLOCK_MAX, __HAVOC_ARRAY_ELEMS) are NOT defined here. Instead they are emitted per
  * benchmark and therefore tunable. */
 
 /* Havocked, bounded argc (macros defined within each benchmark) */
@@ -63,7 +62,6 @@ static inline int __havoc_argc(void) {
   if (argc < __HAVOC_ARGC_MIN || argc > __HAVOC_ARGC_MAX) abort();
   return argc;
 }
-#define __HAVOC_ARGC() __havoc_argc()
 
 /* Havocked, bounded argv */
 static inline char **__havoc_argv_fill(int argc) {

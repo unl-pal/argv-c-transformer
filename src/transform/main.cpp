@@ -10,7 +10,6 @@
 #include <optional>
 
 int main(int argc, char **argv) {
-  checkClangVersion();
   std::optional<CliInvocation> invocation = parseCliArgs(argc, argv);
   if (!invocation) {
     printUsage("transform");
