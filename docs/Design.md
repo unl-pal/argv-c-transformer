@@ -305,9 +305,6 @@ plant a memory error the input did not have. Hiding a real one is accepted for n
   that reaches no free (`q = p; q = other; free(q);`), whose heap storage leaks.
 - **Accepted gaps.** A real callee that allocates a result the caller never frees has
   its leak hidden; that needs interprocedural analysis.
-- **Known gaps.** A result freed without first being stored in a variable or member
-  (`free(f())`, `a[i] = f(); free(a[i])`) is not recognized and gets static storage, a
-  planted invalid free.
 - **Future: reaching definitions.** Running the check over `clang::CFG` would give heap
   exactly when the result can reach a free, removing the planted leak above without
   anything outside the function.

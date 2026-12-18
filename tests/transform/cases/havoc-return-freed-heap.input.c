@@ -88,3 +88,23 @@ int alias_overwritten(void) {
   free(t);
   return c;
 }
+
+// Freed without ever being stored.
+void direct(void) { free(make_str()); }
+
+// Stored in and freed through an array element.
+int element(void) {
+  char *rows[2];
+  rows[0] = make_str();
+  int c = rows[0][0];
+  free(rows[0]);
+  return c;
+}
+
+// Stored through an out-pointer, freed through it.
+int through_deref(char **out) {
+  *out = make_str();
+  int c = (*out)[0];
+  free(*out);
+  return c;
+}

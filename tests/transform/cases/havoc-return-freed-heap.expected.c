@@ -149,6 +149,41 @@ int alias_overwritten(void) {
   return c;
 }
 
+static char *__havoc_ret8(void) {
+  char *__hret8 = malloc(sizeof(char) * __HAVOC_STR_MAX);
+  return __havoc_cstring_fill(__hret8, __HAVOC_STR_MAX);
+}
+
+// Freed without ever being stored.
+void direct(void) { free(__havoc_ret8()); }
+
+static char *__havoc_ret9(void) {
+  char *__hret9 = malloc(sizeof(char) * __HAVOC_STR_MAX);
+  return __havoc_cstring_fill(__hret9, __HAVOC_STR_MAX);
+}
+
+// Stored in and freed through an array element.
+int element(void) {
+  char *rows[2];
+  rows[0] = __havoc_ret9();
+  int c = rows[0][0];
+  free(rows[0]);
+  return c;
+}
+
+static char *__havoc_ret10(void) {
+  char *__hret10 = malloc(sizeof(char) * __HAVOC_STR_MAX);
+  return __havoc_cstring_fill(__hret10, __HAVOC_STR_MAX);
+}
+
+// Stored through an out-pointer, freed through it.
+int through_deref(char **out) {
+  *out = __havoc_ret10();
+  int c = (*out)[0];
+  free(*out);
+  return c;
+}
+
 int main(void) {
   {
     plain();
@@ -183,6 +218,20 @@ int main(void) {
   }
   {
     alias_overwritten();
+  }
+  {
+    direct();
+  }
+  {
+    element();
+  }
+  {
+    char *__h1[__HAVOC_ARRAY_ELEMS + 1];
+    char __h1_0[__HAVOC_ARRAY_ELEMS][__HAVOC_STR_MAX];
+    for (int __i0 = 0; __i0 < __HAVOC_ARRAY_ELEMS; ++__i0)
+      __h1[__i0] = __havoc_cstring_fill(__h1_0[__i0], __HAVOC_STR_MAX);
+    __h1[__HAVOC_ARRAY_ELEMS] = 0;
+    through_deref(__h1);
   }
   if (0) reach_error();
   return 0;
