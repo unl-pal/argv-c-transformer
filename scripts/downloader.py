@@ -197,15 +197,11 @@ if os.path.exists(configFile):
     config = configparser.ConfigParser(inline_comment_prefixes=("#",))
     config.read(configFile)
     for setting in downloadSettings:
-        try:
+        if config.has_option("Downloader", setting):
             downloadSettings[setting] = config["Downloader"][setting]
-        except KeyError as e:
-            print(f"KeyError: {e} On Setting {setting}")
     for setting in fileSettings:
-        try:
+        if config.has_option("File Locations", setting):
             fileSettings[setting] = config["File Locations"][setting]
-        except KeyError as e:
-            print(f"KeyError: {e} On Setting {setting}")
     # Everything else in [Downloader] besides the known settings above is
     # treated as a CSV column filter (see row_matches_filters). configparser
     # lowercases option names, so compare against lowercased setting names.

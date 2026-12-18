@@ -9,11 +9,9 @@
 #
 # Unlike the ctest golden tests (which check AST-consumer behavior in
 # isolation), this drives the actual built binaries end-to-end, including
-# the `clang -E -P` / `clang -fsyntax-only` shell-outs in Verifier.cpp
-# that resolve `clang` via PATH rather than the linked LLVM libraries. That
-# path is the one most likely to drift between platforms (e.g. macOS
-# resolving Apple's system clang instead of Homebrew's llvm@20), so this is
-# meant to run on every CI platform, not just Linux.
+# verify's compile check and preprocessing against real system headers. That
+# is the part most likely to drift between platforms, so this is meant to run
+# on every CI platform, not just Linux. No `clang` needs to be on PATH.
 #
 # Usage: run_smoke_test.sh <filter_bin> <transform_bin> <verify_bin>
 
@@ -33,11 +31,6 @@ echo "=================================== Toolchain ============================
 echo "filter:    $FILTER_BIN"
 echo "transform: $TRANSFORM_BIN"
 echo "verify:    $VERIFY_BIN"
-echo "clang (PATH-resolved, used by Verifier.cpp's shell-outs):"
-command -v clang && clang --version || {
-  echo "FAIL: no 'clang' resolvable on PATH"
-  fail=1
-}
 
 echo
 echo "=================================== Run: default config (Concurrency=ignore) ==================================="
