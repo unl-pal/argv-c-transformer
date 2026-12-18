@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "include/Transformer.hpp"
+#include "StageRunner.hpp"
 #include "TransformAction.hpp"
 #include "ClangToolUtils.hpp"
 #include "CliArgs.hpp"
@@ -151,56 +152,17 @@ void Transformer::cleanupPartialOutput(std::filesystem::path path) {
   std::filesystem::remove(outPath, ec);
 }
 
-void Transformer::collectCFiles(std::filesystem::path path,
-                                std::vector<std::filesystem::path> &files) {
-  if (!std::filesystem::exists(path)) {
-    debugLog(1, "[transform] path does not exist: " + path.string());
-    return;
-  }
-  if (std::filesystem::is_directory(path)) {
-    for (const std::filesystem::directory_entry &entry :
-         std::filesystem::directory_iterator(path)) {
-      collectCFiles(entry.path(), files);
-    }
-    return;
-  }
-  if (std::filesystem::is_regular_file(path)) {
-    if (path.extension() == ".c") {
-      files.push_back(path);
-    } else {
-      debugLog(3, "[transform] skipped (not .c): " + path.filename().string());
-    }
-    return;
-  }
-  debugLog(3, "[transform] ignored: " + path.filename().string());
-}
-
 WorkerPoolResult Transformer::transformAll(std::filesystem::path path) {
   std::vector<std::filesystem::path> files;
-  collectCFiles(path, files);
+  collectCFiles(path, "transform", files);
   _totalProcessed = static_cast<int>(files.size());
   assignOutputPaths(files);
 
-  int workers = resolveWorkerCount(configuration.nproc);
-  debugLog(1, "[transform] worker pool size: " + std::to_string(workers));
-  std::cout << "[transform] processing " << files.size() << " file(s) with " << workers
-            << " worker(s)" << std::endl;
-
-  IsolatedWork work;
-  work.child = [this](const std::filesystem::path &p) {
-    bool produced = transformFile(p);
-    std::cout.flush();
-    std::cerr.flush();
-    _exit(produced ? kProducedExit : kDeclinedExit);
-  };
-  work.runInProcess = [this](const std::filesystem::path &p) { return transformFile(p); };
-  work.cleanupPartial = [this](const std::filesystem::path &p) { cleanupPartialOutput(p); };
-  work.debugLog = [](int level, const std::string &msg) { debugLog(level, "[transform] " + msg); };
-  work.label = "transform";
-
-  getResourceDir(); // resolved here so forked workers inherit it
-  return runWorkerPool(files, workers, configuration.fileTimeoutSecs, work,
-                       resolveMemoryLimitMB(configuration.fileMemoryMB, workers));
+  return runStagePool(
+      "transform", files, configuration.nproc, configuration.fileTimeoutSecs,
+      configuration.fileMemoryMB,
+      [this](const std::filesystem::path &p) { return transformFile(p); },
+      [this](const std::filesystem::path &p) { cleanupPartialOutput(p); });
 }
 
 void Transformer::parseConfig(std::string configFile) {

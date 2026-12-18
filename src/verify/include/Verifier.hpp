@@ -96,14 +96,6 @@ public:
   WorkerPoolResult verifyAll(std::filesystem::path path);
 
   /**
-   * @brief Recursively collects every .c file under path into `files`.
-   *
-   * @param path  Root path to search (file or directory).
-   * @param files Output vector; matching file paths are appended.
-   */
-  void collectCFiles(std::filesystem::path path, std::vector<std::filesystem::path> &files);
-
-  /**
    * @brief Finds the lowest C standard a verified file compiles under.
    *
    * Runs clang::SyntaxOnlyAction in-process via libTooling (the same class

@@ -112,14 +112,6 @@ public:
   WorkerPoolResult transformAll(std::filesystem::path path);
 
   /**
-   * @brief Recursively collects every .c file under path into `files`.
-   *
-   * @param path  Root path to search (file or directory).
-   * @param files Output vector; matching file paths are appended.
-   */
-  void collectCFiles(std::filesystem::path path, std::vector<std::filesystem::path> &files);
-
-  /**
    * @brief Parses the config file via the shared {@code parsePipelineConfig},
    * keeping the transform-relevant settings.
    *

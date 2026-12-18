@@ -95,20 +95,6 @@ public:
   void cleanupPartialOutput(std::filesystem::path oldPath);
 
   /**
-   * @brief Recursively collects all .c files under a path into a vector.
-   *
-   * Accepts either a single file or a directory. Directories are walked
-   * recursively. Non-.c files and files without extensions are skipped.
-   *
-   * @param pathObject    Root path to search.
-   * @param filesToFilter Output vector; matching file paths are appended.
-   * @param numFiles      Running count of files found (default 0).
-   * @return Total number of .c files found.
-   */
-  int getAllCFiles(std::filesystem::path pathObject, std::vector<std::string> &filesToFilter,
-                   int numFiles = 0);
-
-  /**
    * @brief Main entry point - collects files, pre-filters, and runs the AST pipeline.
    *
    * For each .c file that passes {@code checkPotentialFile}, builds a Clang
