@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "include/Verifier.hpp"
+#include "StageRunner.hpp"
 #include "include/VerifyAction.hpp"
 
 #include "ClangToolUtils.hpp"
@@ -185,55 +186,15 @@ void Verifier::cleanupPartialOutput(std::filesystem::path path) {
   }
 }
 
-void Verifier::collectCFiles(std::filesystem::path path,
-                             std::vector<std::filesystem::path> &files) {
-  if (!std::filesystem::exists(path)) {
-    debugLog(1, "[verify] path does not exist: " + path.string());
-    return;
-  }
-  if (std::filesystem::is_directory(path)) {
-    for (const std::filesystem::directory_entry &entry :
-         std::filesystem::directory_iterator(path)) {
-      collectCFiles(entry.path(), files);
-    }
-    return;
-  }
-  if (std::filesystem::is_regular_file(path)) {
-    if (path.extension() == ".c") {
-      files.push_back(path);
-    } else {
-      debugLog(3, "[verify] skipped (not .c): " + path.filename().string());
-    }
-    return;
-  }
-  debugLog(3, "[verify] ignored: " + path.filename().string());
-}
-
 WorkerPoolResult Verifier::verifyAll(std::filesystem::path path) {
   std::vector<std::filesystem::path> files;
-  collectCFiles(path, files);
+  collectCFiles(path, "verify", files);
   _totalProcessed = static_cast<int>(files.size());
 
-  int workers = resolveWorkerCount(configuration.nproc);
-  debugLog(1, "[verify] worker pool size: " + std::to_string(workers));
-  std::cout << "[verify] processing " << files.size() << " file(s) with " << workers << " worker(s)"
-            << std::endl;
-
-  IsolatedWork work;
-  work.child = [this](const std::filesystem::path &p) {
-    bool produced = verifyFile(p);
-    std::cout.flush();
-    std::cerr.flush();
-    _exit(produced ? kProducedExit : kDeclinedExit);
-  };
-  work.runInProcess = [this](const std::filesystem::path &p) { return verifyFile(p); };
-  work.cleanupPartial = [this](const std::filesystem::path &p) { cleanupPartialOutput(p); };
-  work.debugLog = [](int level, const std::string &msg) { debugLog(level, "[verify] " + msg); };
-  work.label = "verify";
-
-  getResourceDir(); // resolved here so forked workers inherit it
-  return runWorkerPool(files, workers, configuration.fileTimeoutSecs, work,
-                       resolveMemoryLimitMB(configuration.fileMemoryMB, workers));
+  return runStagePool(
+      "verify", files, configuration.nproc, configuration.fileTimeoutSecs,
+      configuration.fileMemoryMB, [this](const std::filesystem::path &p) { return verifyFile(p); },
+      [this](const std::filesystem::path &p) { cleanupPartialOutput(p); });
 }
 
 namespace {

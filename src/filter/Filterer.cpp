@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "include/Filterer.hpp"
+#include "StageRunner.hpp"
 #include "FilterAction.hpp"
 #include "ClangToolUtils.hpp"
 #include "CliArgs.hpp"
@@ -94,46 +95,6 @@ bool Filterer::checkPotentialFile(std::string fileName) {
   return true;
 }
 
-int Filterer::getAllCFiles(std::filesystem::path pathObject,
-                           std::vector<std::string> &filesToFilter, int numFiles) {
-  if (!std::filesystem::exists(pathObject)) {
-    debugLog(1, "[filter] path does not exist: " + pathObject.string());
-    return 0;
-  }
-  if (std::filesystem::is_regular_file(pathObject)) {
-    if (pathObject.has_extension()) {
-      if (pathObject.extension() == ".c") {
-        debugLog(4, "[filter] queued: " + pathObject.filename().string());
-        filesToFilter.push_back(pathObject.string());
-        return 1;
-      } else {
-        debugLog(4, "[filter] skipped (not .c): " + pathObject.filename().string());
-        return 0;
-      }
-    } else {
-      debugLog(4, "[filter] skipped (no extension): " + pathObject.filename().string());
-      return 0;
-    }
-  } else if (std::filesystem::is_directory(pathObject)) {
-    // Don't let filepath issues break loop, log and move on with
-    // whatever files were already queued.
-    try {
-      for (const std::filesystem::directory_entry &entry :
-           std::filesystem::directory_iterator(pathObject)) {
-        numFiles += getAllCFiles(entry.path(), filesToFilter);
-      }
-    } catch (const std::filesystem::filesystem_error &e) {
-      debugLog(1,
-               "[filter] skipping unreadable directory " + pathObject.string() + ": " + e.what());
-    }
-    return numFiles;
-  } else {
-    debugLog(3, "[filter] ignored: " + pathObject.filename().string());
-    return 0;
-  }
-  return 0;
-}
-
 // Mirror the input's path under filterDir by stripping the databaseDir
 // prefix; relative() handles absolute and relative inputs uniformly.
 // relative() yields "." when the input path IS the file (single-file mode).
@@ -189,48 +150,27 @@ int Filterer::run() {
   auto startTime = std::chrono::steady_clock::now();
   checkOrCleanOutputDir(configuration.filterDir, {configuration.databaseDir},
                         configuration.cleanOutput);
-  std::filesystem::path pathObject(configuration.databaseDir);
-  std::vector<std::string> filesToFilter;
-
-  debugLog(1, "[filter] scanning: " + pathObject.string());
-
-  int filesFound = getAllCFiles(pathObject, filesToFilter, 0);
+  std::vector<std::filesystem::path> found;
+  debugLog(1, "[filter] scanning: " + configuration.databaseDir);
+  collectCFiles(configuration.databaseDir, "filter", found);
+  int filesFound = static_cast<int>(found.size());
   debugLog(1, "[filter] found " + std::to_string(filesFound) + " .c file(s)");
 
   // Built once and reused for every file below, so resolving local
   // #includes to -iquote paths doesn't re-walk databaseDir per file.
   headerIndex.emplace(configuration.databaseDir);
 
-  int passed = 0;
   std::vector<std::filesystem::path> toProcess;
-  for (const std::string &fileName : filesToFilter) {
-    debugLog(1, "[filter] file: " + fileName);
-    if (!checkPotentialFile(fileName)) continue;
-    passed++;
-    toProcess.emplace_back(fileName);
+  for (const std::filesystem::path &file : found) {
+    debugLog(1, "[filter] file: " + file.string());
+    if (checkPotentialFile(file.string())) toProcess.push_back(file);
   }
+  int passed = static_cast<int>(toProcess.size());
 
-  int workers = resolveWorkerCount(configuration.nproc);
-  debugLog(1, "[filter] worker pool size: " + std::to_string(workers));
-
-  IsolatedWork work;
-  work.child = [this](const std::filesystem::path &p) {
-    bool produced = filterFile(p);
-    std::cout.flush();
-    std::cerr.flush();
-    _exit(produced ? kProducedExit : kDeclinedExit);
-  };
-  work.runInProcess = [this](const std::filesystem::path &p) { return filterFile(p); };
-  work.cleanupPartial = [this](const std::filesystem::path &p) { cleanupPartialOutput(p); };
-  work.debugLog = [](int level, const std::string &msg) { debugLog(level, "[filter] " + msg); };
-  work.label = "filter";
-
-  std::cout << "[filter] processing " << toProcess.size() << " file(s) with " << workers
-            << " worker(s)" << std::endl;
-  getResourceDir(); // resolved here so forked workers inherit it
-  WorkerPoolResult result =
-      runWorkerPool(toProcess, workers, configuration.fileTimeoutSecs, work,
-                    resolveMemoryLimitMB(configuration.fileMemoryMB, workers));
+  WorkerPoolResult result = runStagePool(
+      "filter", toProcess, configuration.nproc, configuration.fileTimeoutSecs,
+      configuration.fileMemoryMB, [this](const std::filesystem::path &p) { return filterFile(p); },
+      [this](const std::filesystem::path &p) { cleanupPartialOutput(p); });
 
   std::cout << "\n=== Filter summary ===\n"
             << "  Files found:            " << filesFound << "\n"
