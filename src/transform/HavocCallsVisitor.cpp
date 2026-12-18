@@ -361,7 +361,7 @@ bool HavocCallsVisitor::isInitSideEffectFree(
 HavocCallsVisitor::HavocCallsVisitor(clang::ASTContext *C,
                                      std::shared_ptr<std::set<std::string>> neededFwdDecls,
                                      clang::Rewriter &rewriter, HavocBounds havoc)
-    : _C(C), _NeededFwdDecls(neededFwdDecls), _Rewriter(rewriter), _Havoc(havoc) {};
+    : _C(C), _NeededFwdDecls(neededFwdDecls), _Rewriter(rewriter), _Havoc(havoc) {}
 
 bool HavocCallsVisitor::TraverseCallExpr(clang::CallExpr *E) {
   std::optional<HavocAction> action = classifyCall(E, *_C, _Havoc);
@@ -580,6 +580,8 @@ bool HavocCallsVisitor::computeNoOp(const clang::Stmt *S) const {
     }
     return true;
   }
+
+  if (!containsHavocedCall(S)) return false; // the author's own empty loop or branch stays
 
   if (const auto *ifS = clang::dyn_cast<clang::IfStmt>(S))
     return isNoOp(ifS->getThen()) && isNoOp(ifS->getElse()) && isSideEffectFree(ifS->getCond(), {});

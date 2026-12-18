@@ -8,7 +8,7 @@
 #include <assert.h>
 int helper(int x) { return x * 2; }
 int check(int v) {
-  if (!(__VERIFIER_nondet_int() > 0)) reach_error();
+  ((__VERIFIER_nondet_int() > 0) ? (void)0 : reach_error());
   return v;
 }
 
