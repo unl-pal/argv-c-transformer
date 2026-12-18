@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "include/Verifier.hpp"
-#include "StageRunner.hpp"
 #include "include/VerifyAction.hpp"
 
 #include "ClangToolUtils.hpp"
@@ -55,10 +54,7 @@ Verifier::Verifier(std::string configFile, std::string inputPath) : configuratio
   config = parsePipelineConfig(configFile);
   configuration.debugLevel = config.fileSettings.at("debugLevel");
   configuration.keepCompilesOnly = config.fileSettings.at("keepCompilesOnly") != 0;
-  configuration.fileTimeoutSecs = config.fileSettings.at("fileTimeoutSecs");
-  configuration.fileMemoryMB = config.fileSettings.at("fileMemoryMB");
-  configuration.nproc = config.fileSettings.at("nproc");
-  configuration.cleanOutput = config.fileSettings.at("cleanOutput") != 0;
+  configuration.stage = stageSettings(config);
   configuration.transformDir =
       config.transformDir.empty() ? defaultTransformDir : config.transformDir;
   if (!inputPath.empty()) configuration.transformDir = inputPath;
@@ -192,8 +188,8 @@ WorkerPoolResult Verifier::verifyAll(std::filesystem::path path) {
   _totalProcessed = static_cast<int>(files.size());
 
   return runStagePool(
-      "verify", files, configuration.nproc, configuration.fileTimeoutSecs,
-      configuration.fileMemoryMB, [this](const std::filesystem::path &p) { return verifyFile(p); },
+      "verify", files, configuration.stage,
+      [this](const std::filesystem::path &p) { return verifyFile(p); },
       [this](const std::filesystem::path &p) { cleanupPartialOutput(p); });
 }
 
@@ -427,7 +423,7 @@ int Verifier::run() {
   }
   checkOrCleanOutputDir(configuration.benchmarkDir,
                         {configuration.transformDir, config.databaseDir},
-                        configuration.cleanOutput);
+                        configuration.stage.cleanOutput);
   writeHarnessHeader();
   WorkerPoolResult result = verifyAll(path);
   std::cout << "\n=== Verify summary ===\n"

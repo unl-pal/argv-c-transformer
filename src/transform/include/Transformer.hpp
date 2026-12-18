@@ -5,6 +5,7 @@
 #pragma once
 
 #include "HavocBounds.hpp"
+#include "StageRunner.hpp"
 #include "IncludeIndex.hpp"
 #include "WorkerPool.hpp"
 
@@ -24,10 +25,7 @@ struct transformConfigs {
   int debugLevel;           ///< Verbosity level for debug output (see DebugLog.hpp).
   std::string filterDir;    ///< Input directory containing filtered C files to transform.
   std::string transformDir; ///< Output directory for transformed files (verify-stage input).
-  int fileTimeoutSecs;      ///< Wall-clock budget per file for the isolated transform child.
-  int fileMemoryMB = 0;     ///< Per-child memory limit; 0 = auto.
-  int nproc;                ///< Worker pool size (0 = auto, three quarters of detected cores).
-  bool cleanOutput;         ///< If true, wipe a pre-populated transformDir instead of erroring.
+  StageSettings stage;
   std::string sysroot;      ///< Config's system-header root ("" = unset; see configureSysroot).
   /**
    * Original repo tree the filtered files came from, used only to resolve
@@ -104,7 +102,7 @@ public:
    * @brief Recursively walks a directory tree, transforming every .c file found.
    *
    * Collects the matching files, then runs them through a worker pool sized by
-   * {@code configuration.nproc}, each file isolated in its own forked child.
+   * {@code configuration.stage.nproc}, each file isolated in its own forked child.
    *
    * @param path Root path to search (file or directory).
    * @return Per-outcome counts across the tree.

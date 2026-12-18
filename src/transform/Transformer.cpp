@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "include/Transformer.hpp"
-#include "StageRunner.hpp"
 #include "TransformAction.hpp"
 #include "ClangToolUtils.hpp"
 #include "CliArgs.hpp"
@@ -26,14 +25,10 @@ const int defaultDebugLevel = 0;
 // Must match Filterer's fallback default, so a bare transform run lines up
 // with a bare filter run.
 const std::string defaultFilterDir = "repos-filtered";
-const int defaultFileTimeoutSecs = 60;
 
 Transformer::Transformer(std::string configFile, std::string inputPath) : configuration() {
   configuration.debugLevel = defaultDebugLevel;
   configuration.filterDir = defaultFilterDir;
-  configuration.fileTimeoutSecs = defaultFileTimeoutSecs;
-  configuration.nproc = 0;
-  configuration.cleanOutput = false;
   if (!configFile.empty()) parseConfig(configFile);
   if (configuration.transformDir.empty())
     configuration.transformDir = inputBaseName(configuration.filterDir) + "-transformed";
@@ -159,8 +154,7 @@ WorkerPoolResult Transformer::transformAll(std::filesystem::path path) {
   assignOutputPaths(files);
 
   return runStagePool(
-      "transform", files, configuration.nproc, configuration.fileTimeoutSecs,
-      configuration.fileMemoryMB,
+      "transform", files, configuration.stage,
       [this](const std::filesystem::path &p) { return transformFile(p); },
       [this](const std::filesystem::path &p) { cleanupPartialOutput(p); });
 }
@@ -168,10 +162,7 @@ WorkerPoolResult Transformer::transformAll(std::filesystem::path path) {
 void Transformer::parseConfig(std::string configFile) {
   PipelineConfig config = parsePipelineConfig(configFile);
   configuration.debugLevel = config.fileSettings.at("debugLevel");
-  configuration.fileTimeoutSecs = config.fileSettings.at("fileTimeoutSecs");
-  configuration.fileMemoryMB = config.fileSettings.at("fileMemoryMB");
-  configuration.nproc = config.fileSettings.at("nproc");
-  configuration.cleanOutput = config.fileSettings.at("cleanOutput") != 0;
+  configuration.stage = stageSettings(config);
   configuration.sysroot = config.sysroot;
   if (!config.transformDir.empty()) {
     configuration.transformDir = config.transformDir;
@@ -189,7 +180,7 @@ int Transformer::run() {
   auto startTime = std::chrono::steady_clock::now();
   checkOrCleanOutputDir(configuration.transformDir,
                         {configuration.filterDir, configuration.databaseDir},
-                        configuration.cleanOutput);
+                        configuration.stage.cleanOutput);
   std::filesystem::path path(configuration.filterDir);
   // Built before any fork; each child inherits the index as-is.
   headerIndex.emplace(configuration.databaseDir);

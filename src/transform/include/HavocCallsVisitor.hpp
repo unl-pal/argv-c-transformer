@@ -25,6 +25,14 @@ struct StoreTarget {
   bool operator==(const StoreTarget &) const = default;
 };
 
+/** How one call is havocked. */
+struct HavocAction {
+  enum class Mode { Erase, Inline, Pointer, Reject } mode;
+  std::string replacement;     // Inline only.
+  PointerPlan plan;            // Pointer only.
+  clang::CharSourceRange text; // Inline, and Erase inside a macro: the file text to replace.
+};
+
 /** A generated file-scope function standing in for one havocked pointer-returning call. */
 struct HavocHelper {
   const clang::FunctionDecl *caller; ///< The function whose call it replaces.
@@ -230,12 +238,16 @@ private:
    */
   bool computeNoOp(const clang::Stmt *S) const;
 
+  /** @brief classifyCall's verdict for @p E, computed once per call. */
+  const std::optional<HavocAction> &classify(const clang::CallExpr *E) const;
+
   clang::ASTContext *_C;
   std::shared_ptr<std::set<std::string>> _NeededFwdDecls;
   clang::Rewriter &_Rewriter;
   HavocBounds _Havoc;
   /** Memoized computeNoOp results; mutable so the const isNoOp can fill it. */
   mutable std::map<const clang::Stmt *, bool> _NoOpMemo;
+  mutable std::map<const clang::CallExpr *, std::optional<HavocAction>> _Classified;
   /** Memoized freedLvalues results, per function. */
   mutable std::map<const clang::FunctionDecl *, std::vector<StoreTarget>> _FreedLvalues;
   /** Statements already removed from the buffer, so eraseStmt stays idempotent. */

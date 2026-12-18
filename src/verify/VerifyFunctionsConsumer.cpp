@@ -20,29 +20,10 @@ void VerifyFunctionsConsumer::HandleTranslationUnit(clang::ASTContext &) {
   for (const auto &[name, attr] : *_Counts) {
     if (name == "FileScope" || name == "main" || isVerifierGenerated(name)) continue;
 
-    bool reject = false;
-    for (const auto &[metric, range] : *_ComplexityConfig) {
-      int value = complexityField(attr.Complexity, metric);
-      if (value < range.first || value > range.second) {
-        debugLog(2, "[verify] " + name + ": " + metric + " = " + std::to_string(value) +
-                        " outside [" + std::to_string(range.first) + "," +
-                        std::to_string(range.second) + "] post-transform");
-        reject = true;
-        break;
-      }
+    if (std::optional<std::string> why =
+            thresholdViolation(attr, *_ComplexityConfig, *_FeatureConfig)) {
+      debugLog(2, "[verify] " + name + ": " + *why + " post-transform");
+      _ToRemove->push_back(name);
     }
-    if (!reject) {
-      for (const auto &[feature, gate] : *_FeatureConfig) {
-        bool present = featureField(attr.Features, feature);
-        if ((gate == FeatureGate::Require && !present) ||
-            (gate == FeatureGate::Forbid && present)) {
-          debugLog(2,
-                   "[verify] " + name + ": feature gate '" + feature + "' violated post-transform");
-          reject = true;
-          break;
-        }
-      }
-    }
-    if (reject) _ToRemove->push_back(name);
   }
 }

@@ -5,6 +5,7 @@
 #pragma once
 
 #include "ClangToolUtils.hpp"
+#include "ConfigParser.hpp"
 #include "DebugLog.hpp"
 #include "WorkerPool.hpp"
 
@@ -13,6 +14,19 @@
 #include <iostream>
 #include <string>
 #include <vector>
+
+/** @brief The run settings every stage reads from `[File Settings]`. */
+struct StageSettings {
+  int fileTimeoutSecs = 60; ///< Wall-clock budget per file for its isolated child.
+  int fileMemoryMB = 0;     ///< Per-child memory limit; 0 = auto.
+  int nproc = 0;            ///< Worker pool size; 0 = auto.
+  bool cleanOutput = false; ///< Wipe a non-empty output directory instead of stopping.
+};
+
+inline StageSettings stageSettings(const PipelineConfig &config) {
+  return {config.fileSettings.at("fileTimeoutSecs"), config.fileSettings.at("fileMemoryMB"),
+          config.fileSettings.at("nproc"), config.fileSettings.at("cleanOutput") != 0};
+}
 
 /** @brief Appends every `.c` file at or under @p path to @p files; an unreadable directory is
  * logged and skipped. */
@@ -41,14 +55,13 @@ inline void collectCFiles(const std::filesystem::path &path, const std::string &
  *
  * @param process Handles one file; false means it declined to produce output.
  * @param cleanup Removes the output of a file whose worker died.
- * @param nproc, fileMemoryMB The config values; 0 = auto.
  */
 inline WorkerPoolResult runStagePool(const std::string &label,
-                                     const std::vector<std::filesystem::path> &files, int nproc,
-                                     int fileTimeoutSecs, int fileMemoryMB,
+                                     const std::vector<std::filesystem::path> &files,
+                                     const StageSettings &settings,
                                      std::function<bool(const std::filesystem::path &)> process,
                                      std::function<void(const std::filesystem::path &)> cleanup) {
-  int workers = resolveWorkerCount(nproc);
+  int workers = resolveWorkerCount(settings.nproc);
   std::cout << "[" << label << "] processing " << files.size() << " file(s) with " << workers
             << " worker(s)" << std::endl;
 
@@ -67,6 +80,6 @@ inline WorkerPoolResult runStagePool(const std::string &label,
   work.label = label;
 
   getResourceDir(); // resolved here so forked workers inherit it
-  return runWorkerPool(files, workers, fileTimeoutSecs, work,
-                       resolveMemoryLimitMB(fileMemoryMB, workers));
+  return runWorkerPool(files, workers, settings.fileTimeoutSecs, work,
+                       resolveMemoryLimitMB(settings.fileMemoryMB, workers));
 }

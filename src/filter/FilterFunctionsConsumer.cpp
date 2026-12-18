@@ -44,28 +44,9 @@ void FilterFunctionsConsumer::FilterFunctions(clang::ASTContext &context) {
     const CountingVisitor::attributes &attr = func.second;
     if (key == "FileScope") continue;
 
-    bool reject = false;
-    for (const auto &[name, range] : *_ComplexityConfig) {
-      int value = complexityField(attr.Complexity, name);
-      if (value < range.first || value > range.second) {
-        debugLog(2, "[filter] " + key + ": " + name + " = " + std::to_string(value) + " outside [" +
-                        std::to_string(range.first) + "," + std::to_string(range.second) + "]");
-        reject = true;
-        break;
-      }
-    }
-    if (!reject) {
-      for (const auto &[name, gate] : *_FeatureConfig) {
-        bool present = featureField(attr.Features, name);
-        if ((gate == FeatureGate::Require && !present) ||
-            (gate == FeatureGate::Forbid && present)) {
-          debugLog(2, "[filter] " + key + ": feature gate '" + name + "' violated");
-          reject = true;
-          break;
-        }
-      }
-    }
-    if (reject) {
+    if (std::optional<std::string> why =
+            thresholdViolation(attr, *_ComplexityConfig, *_FeatureConfig)) {
+      debugLog(2, "[filter] " + key + ": " + *why);
       _ToRemove->push_back(key);
       continue;
     }

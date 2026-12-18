@@ -5,6 +5,7 @@
 #pragma once
 
 #include "ConfigParser.hpp"
+#include "StageRunner.hpp"
 #include "CountingVisitor.hpp"
 #include "WorkerPool.hpp"
 
@@ -22,10 +23,7 @@ struct verifyConfigs {
   bool keepCompilesOnly;    ///< If true, delete output files that fail checkCompilable.
   std::string transformDir; ///< Input directory of transformed C files to verify.
   std::string benchmarkDir; ///< Output directory for finalized benchmarks.
-  int fileTimeoutSecs;      ///< Wall-clock budget per file for the isolated verify child.
-  int fileMemoryMB = 0;     ///< Per-child memory limit; 0 = auto.
-  int nproc;                ///< Worker pool size (0 = auto, three quarters of detected cores).
-  bool cleanOutput;         ///< If true, wipe a pre-populated benchmarkDir instead of erroring.
+  StageSettings stage;
 };
 
 /**
@@ -88,7 +86,7 @@ public:
    * @brief Recursively walks a directory tree, verifying every .c file found.
    *
    * Collects the matching files, then runs them through a worker pool sized by
-   * {@code configuration.nproc}, each file isolated in its own forked child.
+   * {@code configuration.stage.nproc}, each file isolated in its own forked child.
    *
    * @param path Root path to search (file or directory).
    * @return Per-outcome counts across the tree.
