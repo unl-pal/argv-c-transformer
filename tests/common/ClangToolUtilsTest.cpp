@@ -15,15 +15,6 @@
 
 namespace fs = std::filesystem;
 
-TEST(ToArgv, NullTerminatedViewOverArgs) {
-  std::vector<std::string> args = {"clang", "-xc", "file.c"};
-  std::vector<const char *> argv = toArgv(args);
-  ASSERT_EQ(argv.size(), 4u);
-  EXPECT_STREQ(argv[0], "clang");
-  EXPECT_STREQ(argv[2], "file.c");
-  EXPECT_EQ(argv[3], nullptr);
-}
-
 // configureSysroot mutates process-global state, so each test starts and ends with it cleared.
 class SysrootTest : public ::testing::Test {
 protected:
@@ -72,9 +63,9 @@ TEST(SysrootWarning, WarnsUnlessPinnedOrHostChosenOnX86) {
   EXPECT_TRUE(sysrootWarning(true, false, false).has_value()); // none found
 }
 
-TEST_F(SysrootTest, BuildClangArgsCarriesSysroot) {
+TEST_F(SysrootTest, ClangFlagsCarrySysroot) {
   configureSysroot(dir.string());
-  std::vector<std::string> args = buildClangArgs("file.c", "/res");
+  std::vector<std::string> args = clangFlags("/res");
   EXPECT_NE(std::find(args.begin(), args.end(), "--sysroot=" + dir.string()), args.end());
 }
 

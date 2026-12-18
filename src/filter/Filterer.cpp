@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "include/Filterer.hpp"
-#include "StageRunner.hpp"
 #include "FilterAction.hpp"
 #include "ClangToolUtils.hpp"
 #include "CliArgs.hpp"
@@ -13,7 +12,6 @@
 #include <clang/AST/Type.h>
 #include <clang/Lex/Preprocessor.h>
 #include <clang/Rewrite/Core/Rewriter.h>
-#include <clang/Tooling/CommonOptionsParser.h>
 #include <clang/Tooling/Tooling.h>
 #include <filesystem>
 #include <fstream>
@@ -24,14 +22,9 @@
 #include <unistd.h>
 
 const std::string defaultDatabaseDir = "repos";
-/// Per-file wall-clock budget for the isolated filter child, in seconds.
-const int defaultFileTimeoutSecs = 60;
 
 Filterer::Filterer(std::string configFile, std::string inputPath) {
   configuration.databaseDir = defaultDatabaseDir;
-  configuration.fileTimeoutSecs = defaultFileTimeoutSecs;
-  configuration.nproc = 0;
-  configuration.cleanOutput = false;
   if (!configFile.empty()) parseConfigFile(configFile);
   if (configuration.filterDir.empty())
     configuration.filterDir = inputBaseName(configuration.databaseDir) + "-filtered";
@@ -49,10 +42,7 @@ void Filterer::parseConfigFile(std::string configFile) {
   if (!config.filterDir.empty()) configuration.filterDir = config.filterDir;
 
   globalDebugLevel() = config.fileSettings.at("debugLevel");
-  configuration.fileTimeoutSecs = config.fileSettings.at("fileTimeoutSecs");
-  configuration.fileMemoryMB = config.fileSettings.at("fileMemoryMB");
-  configuration.nproc = config.fileSettings.at("nproc");
-  configuration.cleanOutput = config.fileSettings.at("cleanOutput") != 0;
+  configuration.stage = stageSettings(config);
 
   if (globalDebugLevel() >= 1) {
     std::string dump = "[filter] loaded config: " + configFile;
@@ -149,7 +139,7 @@ void Filterer::cleanupPartialOutput(std::filesystem::path oldPath) {
 int Filterer::run() {
   auto startTime = std::chrono::steady_clock::now();
   checkOrCleanOutputDir(configuration.filterDir, {configuration.databaseDir},
-                        configuration.cleanOutput);
+                        configuration.stage.cleanOutput);
   std::vector<std::filesystem::path> found;
   debugLog(1, "[filter] scanning: " + configuration.databaseDir);
   collectCFiles(configuration.databaseDir, "filter", found);
@@ -168,8 +158,8 @@ int Filterer::run() {
   int passed = static_cast<int>(toProcess.size());
 
   WorkerPoolResult result = runStagePool(
-      "filter", toProcess, configuration.nproc, configuration.fileTimeoutSecs,
-      configuration.fileMemoryMB, [this](const std::filesystem::path &p) { return filterFile(p); },
+      "filter", toProcess, configuration.stage,
+      [this](const std::filesystem::path &p) { return filterFile(p); },
       [this](const std::filesystem::path &p) { cleanupPartialOutput(p); });
 
   std::cout << "\n=== Filter summary ===\n"

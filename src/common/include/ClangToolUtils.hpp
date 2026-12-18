@@ -11,7 +11,7 @@
 #include <clang/Basic/Version.h>
 #include <clang/Frontend/FrontendAction.h>
 #include <clang/Frontend/TextDiagnosticPrinter.h>
-#include <clang/Tooling/CommonOptionsParser.h>
+#include <clang/Tooling/CompilationDatabase.h>
 #include <clang/Tooling/Tooling.h>
 #include <chrono>
 #include <cstdio>
@@ -21,7 +21,6 @@
 #include <iomanip>
 #include <iostream>
 #include <llvm/ADT/IntrusiveRefCntPtr.h>
-#include <llvm/Support/CommandLine.h>
 #include <llvm/Support/Error.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/raw_ostream.h>
@@ -244,56 +243,25 @@ inline const std::optional<std::string> &getResourceDir() {
 }
 
 /**
- * @brief Builds the standard argument list for a single-file ClangTool invocation.
+ * @brief The compiler flags every in-process clang run shares.
  *
- * The compile flags are placed after a literal {@code --}, which makes
- * {@code CommonOptionsParser} build a {@code FixedCompilationDatabase}
- * directly instead of searching for a {@code compile_commands.json}.
- *
- * @param filePath        Path to the C source file to process.
- * @param resourceDir     Value from {@code getResourceDir}.
- * @param extraIncludeDirs Directories to add as -iquote search paths (e.g. from
- *                         {@code collectLocalIncludeDirs}), so quoted
- *                         #includes the preprocessor's default search
- *                         (current file's directory, then system paths)
- *                         wouldn't otherwise find can still resolve. Quote-only,
- *                         so a project header never shadows an angled system one.
- * @return Argument vector for {@code CommonOptionsParser::create}.
+ * @param resourceDir      Value from {@code getResourceDir}.
+ * @param extraIncludeDirs Directories added as -iquote search paths, so a quoted #include
+ *                         resolves without a project header ever shadowing an angled system one.
  */
-inline std::vector<std::string>
-buildClangArgs(const std::string &filePath, const std::string &resourceDir,
-               const std::vector<std::string> &extraIncludeDirs = {}) {
-  std::vector<std::string> args = {
-      "clang",
-      filePath,
-      "--",
+inline std::vector<std::string> clangFlags(const std::string &resourceDir,
+                                           const std::vector<std::string> &extraIncludeDirs = {}) {
+  std::vector<std::string> flags = {
       "-xc",
       "-resource-dir=" + resourceDir,
       "-fparse-all-comments",
       "-fno-caret-diagnostics", // also stops clang printing "N errors generated."
   };
   for (const std::string &dir : extraIncludeDirs)
-    args.push_back("-iquote" + dir);
+    flags.push_back("-iquote" + dir);
   std::vector<std::string> sysroot = sysrootArgs();
-  args.insert(args.end(), sysroot.begin(), sysroot.end());
-  return args;
-}
-
-/**
- * @brief Builds a null-terminated {@code argv}-style view over owned argument strings.
- *
- * Caller must keep {@code args} alive for as long as the returned view is used.
- *
- * @param args Owned argument strings (e.g. from {@code buildClangArgs}).
- * @return A {@code const char*} view over {@code args}, terminated by {@code nullptr}.
- */
-inline std::vector<const char *> toArgv(const std::vector<std::string> &args) {
-  std::vector<const char *> argv;
-  argv.reserve(args.size() + 1);
-  for (const std::string &arg : args)
-    argv.push_back(arg.c_str());
-  argv.push_back(nullptr);
-  return argv;
+  flags.insert(flags.end(), sysroot.begin(), sysroot.end());
+  return flags;
 }
 
 /**
@@ -306,13 +274,12 @@ inline std::vector<const char *> toArgv(const std::vector<std::string> &args) {
  *
  * @param filePath        Path to the C source file to process.
  * @param factory         Factory producing the FrontendAction to run.
- * @param extraIncludeDirs Directories to add as -iquote search paths; see {@code buildClangArgs}.
- * @return true if the tool ran; false if setup failed (no resource dir, unparsable options).
+ * @param extraIncludeDirs Directories to add as -iquote search paths; see {@code clangFlags}.
+ * @return true if the tool ran; false if setup failed (no resource dir) or a consumer threw.
  */
 inline bool runToolOnFile(const std::string &filePath,
                           clang::tooling::FrontendActionFactory &factory,
                           const std::vector<std::string> &extraIncludeDirs = {}) {
-  static llvm::cl::OptionCategory toolCategory("argv-c-transformer");
   clang::DiagnosticConsumer diagConsumer; // prints nothing, but counts errors for tool.run's result
 
   std::optional<std::string> resourceDir = getResourceDir();
@@ -321,21 +288,9 @@ inline bool runToolOnFile(const std::string &filePath,
     return false;
   }
 
-  std::vector<std::string> args = buildClangArgs(filePath, *resourceDir, extraIncludeDirs);
-  std::vector<const char *> argv = toArgv(args);
-  int argc = static_cast<int>(args.size());
-
-  llvm::Expected<clang::tooling::CommonOptionsParser> expectedParser =
-      clang::tooling::CommonOptionsParser::create(argc, argv.data(), toolCategory);
-  if (!expectedParser) {
-    debugLog(0, "CommonOptionsParser::create failed for " + filePath + ": " +
-                    llvm::toString(expectedParser.takeError()));
-    return false;
-  }
-  clang::tooling::CommonOptionsParser &optionsParser = expectedParser.get();
-
-  clang::tooling::ClangTool tool(optionsParser.getCompilations(),
-                                 optionsParser.getSourcePathList());
+  clang::tooling::FixedCompilationDatabase compilations(".",
+                                                        clangFlags(*resourceDir, extraIncludeDirs));
+  clang::tooling::ClangTool tool(compilations, {filePath});
   tool.setDiagnosticConsumer(&diagConsumer);
   tool.setPrintErrorMessage(false); // logged below instead
   try {
@@ -372,11 +327,7 @@ inline bool runFrontendActionCheckingErrors(const std::string &filePath,
     return false;
   }
 
-  // -fno-caret-diagnostics also stops clang printing "N errors generated." to stderr
-  std::vector<std::string> flags = {"-xc", "-resource-dir=" + *resourceDir, "-fparse-all-comments",
-                                    "-fno-caret-diagnostics"};
-  std::vector<std::string> sysroot = sysrootArgs();
-  flags.insert(flags.end(), sysroot.begin(), sysroot.end());
+  std::vector<std::string> flags = clangFlags(*resourceDir);
   flags.insert(flags.end(), extraArgs.begin(), extraArgs.end());
 
   clang::tooling::FixedCompilationDatabase compilations(".", flags);

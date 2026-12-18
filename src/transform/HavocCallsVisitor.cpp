@@ -25,13 +25,6 @@
 
 namespace {
 
-struct HavocAction {
-  enum class Mode { Erase, Inline, Pointer, Reject } mode;
-  std::string replacement;     // Inline only.
-  PointerPlan plan;            // Pointer only.
-  clang::CharSourceRange text; // Inline, and Erase inside a macro: the file text to replace.
-};
-
 // True if E's value is an operand of an enclosing expression (`c ? f() : 0`, `(f(), 1)`), where
 // erasing its text would leave the expression malformed.
 bool feedsExpression(const clang::Expr *E, clang::ASTContext &C) {
@@ -323,7 +316,7 @@ bool HavocCallsVisitor::isSideEffectFree(
     return true;
   case clang::Stmt::CallExprClass: {
     const auto *CE = clang::cast<clang::CallExpr>(E);
-    std::optional<HavocAction> action = classifyCall(CE, *_C, _Havoc);
+    const std::optional<HavocAction> &action = classify(CE);
     if (!action || action->mode == HavocAction::Mode::Reject)
       return false; // a rejected call is a real, unreplaced call: not pure
     return true;
@@ -363,7 +356,7 @@ bool HavocCallsVisitor::isSideEffectFree(
 bool HavocCallsVisitor::containsHavocedCall(const clang::Stmt *S) const {
   if (!S) return false;
   if (const auto *CE = clang::dyn_cast<clang::CallExpr>(S)) {
-    std::optional<HavocAction> action = classifyCall(CE, *_C, _Havoc);
+    const std::optional<HavocAction> &action = classify(CE);
     if (action && action->mode != HavocAction::Mode::Reject) return true;
   }
   for (const clang::Stmt *child : S->children()) {
@@ -388,15 +381,21 @@ HavocCallsVisitor::HavocCallsVisitor(clang::ASTContext *C,
                                      clang::Rewriter &rewriter, HavocBounds havoc)
     : _C(C), _NeededFwdDecls(neededFwdDecls), _Rewriter(rewriter), _Havoc(havoc) {}
 
+const std::optional<HavocAction> &HavocCallsVisitor::classify(const clang::CallExpr *E) const {
+  auto [it, inserted] = _Classified.try_emplace(E);
+  if (inserted) it->second = classifyCall(E, *_C, _Havoc);
+  return it->second;
+}
+
 bool HavocCallsVisitor::TraverseCallExpr(clang::CallExpr *E) {
-  std::optional<HavocAction> action = classifyCall(E, *_C, _Havoc);
+  const std::optional<HavocAction> &action = classify(E);
   if (action && action->mode != HavocAction::Mode::Reject)
     return VisitCallExpr(E); // rewrites E outright; its arguments' text goes with it
   return RecursiveASTVisitor<HavocCallsVisitor>::TraverseCallExpr(E);
 }
 
 bool HavocCallsVisitor::VisitCallExpr(clang::CallExpr *E) {
-  std::optional<HavocAction> action = classifyCall(E, *_C, _Havoc);
+  const std::optional<HavocAction> &action = classify(E);
   if (!action) return true;
 
   std::string where = locString(_C->getSourceManager(), E->getExprLoc());
@@ -446,7 +445,7 @@ bool HavocCallsVisitor::resultIsFreed(const clang::CallExpr *E) const {
   std::optional<ValueUse> use = valueUse(E, *_C);
   if (!use) return false;
   if (const auto *call = use->user.get<clang::CallExpr>()) // free(f())
-    return namesFree(call) && call->getArg(0) == use->operand && !classifyCall(call, *_C, _Havoc);
+    return namesFree(call) && call->getArg(0) == use->operand && !classify(call);
   std::optional<StoreTarget> target = storeTarget(*use);
   const clang::FunctionDecl *func = enclosingFunction(E);
   if (!target || !func || !func->getBody()) return false;
@@ -471,7 +470,7 @@ HavocCallsVisitor::freedLvalues(const clang::FunctionDecl *func) const {
     work.pop_back();
     if (!S) continue;
     if (const auto *call = clang::dyn_cast<clang::CallExpr>(S)) {
-      std::optional<HavocAction> action = classifyCall(call, *_C, _Havoc);
+      const std::optional<HavocAction> &action = classify(call);
       if (action && action->mode != HavocAction::Mode::Reject)
         continue; // replaced outright, arguments included
       if (!action && namesFree(call))

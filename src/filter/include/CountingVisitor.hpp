@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include "ConfigParser.hpp"
+
 #include <clang/AST/Decl.h>
 #include <clang/AST/DeclBase.h>
 #include <clang/AST/Expr.h>
@@ -11,7 +13,9 @@
 #include <clang/AST/Stmt.h>
 #include <clang/AST/Type.h>
 #include <clang/Basic/SourceManager.h>
+#include <map>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -166,4 +170,26 @@ inline bool featureField(const CountingVisitor::FeatureFlags &f, const std::stri
   if (name == "MemAlloc") return f.MemAlloc;
   if (name == "MemFree") return f.MemFree;
   throw std::invalid_argument("unknown feature: " + name);
+}
+
+/**
+ * @brief The first configured threshold or feature gate @p attr violates, described for a log
+ * line; nullopt when it meets them all.
+ */
+inline std::optional<std::string>
+thresholdViolation(const CountingVisitor::attributes &attr,
+                   const std::map<std::string, std::pair<int, int>> &complexity,
+                   const std::map<std::string, FeatureGate> &features) {
+  for (const auto &[name, range] : complexity) {
+    int value = complexityField(attr.Complexity, name);
+    if (value < range.first || value > range.second)
+      return name + " = " + std::to_string(value) + " outside [" + std::to_string(range.first) +
+             "," + std::to_string(range.second) + "]";
+  }
+  for (const auto &[name, gate] : features) {
+    bool present = featureField(attr.Features, name);
+    if ((gate == FeatureGate::Require && !present) || (gate == FeatureGate::Forbid && present))
+      return "feature gate '" + name + "' violated";
+  }
+  return std::nullopt;
 }
