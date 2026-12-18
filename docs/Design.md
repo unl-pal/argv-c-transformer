@@ -380,6 +380,16 @@ types we enforce during transformation:
   AST-visible. It scrapes the name straight out of the parser's `err_unknown_typename`/
   `err_undeclared_var_use` diagnostics and feeds it through the same `StdHeaders` lookup.
 
+### Feature-Test Macros
+
+`#define _GNU_SOURCE` and its kin only take effect above the first system header, so
+nothing generated may precede them. Every stage inserts its top-of-file text (the closure
+block, the `__HAVOC_*` prelude, re-injected includes) at `topInsertLoc`
+(`src/common/include/FeatureMacros.hpp`): below the feature-test macros the file defines
+ahead of its first include, else line 1. One defined in a project header (`config.h`) is
+re-emitted by the closure at the head of its block, used or not, since no expansion site
+ever names it.
+
 ### Local Header Resolution
 
 Filter and Transform resolve each file's quoted `#include "..."` directives against a

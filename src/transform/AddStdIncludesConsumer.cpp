@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "AddStdIncludesConsumer.hpp"
+#include "FeatureMacros.hpp"
 #include "StdHeaders.hpp"
 
 #include <clang/AST/Decl.h>
@@ -74,6 +75,5 @@ void AddStdIncludesConsumer::HandleTranslationUnit(clang::ASTContext &Context) {
 
   if (includes.empty()) return;
 
-  clang::SourceLocation loc = SM.translateLineCol(SM.getMainFileID(), 1, 1);
-  _Rewriter.InsertTextBefore(loc, includes);
+  _Rewriter.InsertTextBefore(topInsertLoc(SM), includes);
 }
