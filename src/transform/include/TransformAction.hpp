@@ -111,10 +111,9 @@ private:
  * @brief PPCallbacks hook that strips non-system #include directives.
  *
  * System headers (C stdlib and platform headers) are kept; project-local
- * includes are removed from the output, since every function they declare is
- * havocked by HavocCallsConsumer anyway. A file that uses types or macros
- * from a local header will no longer compile after stripping; those outputs
- * are weeded out by keepCompilesOnly.
+ * includes are removed from the output. In the full pipeline the filter's
+ * header closure has already inlined what they supplied; on a standalone run
+ * a file that needs them fails the verify stage's compile check.
  */
 class IncludeFinder : public clang::PPCallbacks {
 public:
@@ -154,7 +153,7 @@ private:
  *
  * SV-Comp's unreach-call property is checked against calls to a function
  * literally named {@code reach_error}, so `assert(cond)` becomes
- * {@code if (!(cond)) reach_error()}. {@code reach_error} is defined
+ * {@code ((cond) ? (void)0 : reach_error())}. {@code reach_error} is defined
  * unconditionally in argv_c_harness.h, and CountingVisitor::VisitCallExpr
  * detects the rewritten call site directly for Verifier's property selection,
  * so nothing has to be threaded out of this callback.

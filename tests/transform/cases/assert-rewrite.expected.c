@@ -8,7 +8,7 @@
 #include <assert.h>
 int add(int a, int b) {
   int r = a + b;
-  if (!(r >= a)) reach_error();
+  ((r >= a) ? (void)0 : reach_error());
   return r;
 }
 

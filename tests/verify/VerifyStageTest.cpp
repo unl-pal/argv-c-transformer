@@ -480,10 +480,9 @@ TEST_F(VerifyStageTest, PlainSourceFallsBackToTrivialUnreachCall) {
   EXPECT_EQ(yml.find("termination.prp"), std::string::npos);
   EXPECT_EQ(yml.find("no-overflow.prp"), std::string::npos);
   EXPECT_NE(yml.find("# No property selected"), std::string::npos) << yml;
-  EXPECT_NE(yml.find("  - property_file: ../properties/unreach-call.prp\n"
-                     "    expected_verdict: true\n"),
-            std::string::npos)
+  EXPECT_NE(yml.find("  - property_file: ../properties/unreach-call.prp\n"), std::string::npos)
       << yml;
+  EXPECT_EQ(yml.find("expected_verdict"), std::string::npos) << yml;
 }
 
 TEST_F(VerifyStageTest, IntrinsicUseIsDiscarded) {
@@ -684,7 +683,7 @@ TEST_F(VerifyStageTest, AssertRewriteAddsUnreachCallProperty) {
   // reach_error() is defined unconditionally in argv_c_harness.h now, not
   // per-file; only the rewritten call site and the runtime include remain
   // in the .c itself.
-  EXPECT_NE(src.find("if (!(r >= a)) reach_error();"), std::string::npos);
+  EXPECT_NE(src.find("((r >= a) ? (void)0 : reach_error());"), std::string::npos);
   EXPECT_NE(src.find("#include \"argv_c_harness.h\""), std::string::npos);
 
   std::string yml = readFile(benchmarkDir / "checked__add.yml");

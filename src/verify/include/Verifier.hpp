@@ -14,14 +14,6 @@
 #include <unordered_map>
 #include <vector>
 
-/** @brief A single property entry in an SV-Comp .yml task file - one block under the {@code
- * properties:} key. */
-struct BenchmarkProperty {
-  std::string
-      propertyFile;     ///< Relative path to the .prp file (e.g. "../properties/termination.prp").
-  bool expectedVerdict; ///< {@code true} = program satisfies the property.
-};
-
 /**
  * @brief Runtime configuration for the verify stage.
  */
@@ -151,32 +143,27 @@ public:
   const std::string &getBenchmarkDir() const { return configuration.benchmarkDir; }
 
   /**
-   * @brief Returns the set of verification properties for a benchmark.
+   * @brief Picks the properties a benchmark is checked against from its target's counts.
    *
-   * Picks properties from structural signals in @p counts.
-   *
-   * @param counts Per-function counts from the verify pass over the final source.
-   * @return Properties for the task .yml; empty when no signal applies.
+   * @return Property file paths for the task .yml; empty when no signal applies.
    */
-  std::vector<BenchmarkProperty>
-  selectProperties(const std::unordered_map<std::string, CountingVisitor::attributes> &counts);
+  std::vector<std::string> selectProperties(const CountingVisitor::attributes &counts);
 
   /**
    * @brief Writes an SV-Comp .yml task definition alongside the benchmark .c file.
    *
    * The task file references the preprocessed {@code .i} form of the input.
-   * Properties are selected via {@code selectProperties()}; when it selects none, a
+   * Properties are selected via {@code selectProperties()} and listed without an expected
+   * verdict, which the pipeline does not know; when it selects none, a
    * trivially-true unreach-call is attached (backed by main's `if (0) reach_error();`
    * stub), marked with a comment in the .yml and a warning.
    *
    * @param cPath            Path to the finalized .c benchmark file.
-   * @param counts           Per-function counts, forwarded to selectProperties.
+   * @param counts           The harnessed function's counts, forwarded to selectProperties.
    * @param languageStandard The -std= value checkCompilable chose, written as language_version.
    */
-  void
-  writeBenchmarkTask(std::filesystem::path cPath,
-                     const std::unordered_map<std::string, CountingVisitor::attributes> &counts,
-                     const std::string &languageStandard);
+  void writeBenchmarkTask(std::filesystem::path cPath, const CountingVisitor::attributes &counts,
+                          const std::string &languageStandard);
 
   /**
    * @brief Preprocesses a finalized .c file into a .i file.
@@ -200,8 +187,8 @@ private:
   /** @brief Writes text to path, logging on failure. @return false if the write failed. */
   static bool writeText(const std::filesystem::path &path, const std::string &text);
 
-  /** @brief The subset of counts that describes one benchmark: its target's entry alone. */
-  static std::unordered_map<std::string, CountingVisitor::attributes>
+  /** @brief The counts that describe one benchmark: its target's entry alone. */
+  static CountingVisitor::attributes
   targetCounts(const std::unordered_map<std::string, CountingVisitor::attributes> &counts,
                const std::string &target);
 

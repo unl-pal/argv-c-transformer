@@ -82,7 +82,9 @@ bool Verifier::verifyFile(std::filesystem::path path) {
   HarnessSplit split;
 
   VerifyActionFactory factory(&config.complexity, &config.features, counts, toRemove, split);
-  if (!runToolOnFile(path.string(), factory)) {
+  // The transformed file includes the harness header, which only benchmarkDir holds.
+  std::string headerDir = std::filesystem::absolute(configuration.benchmarkDir).string();
+  if (!runToolOnFile(path.string(), factory, {headerDir})) {
     debugLog(1, "[verify] clang tool failed on: " + path.string());
     return false;
   }
@@ -151,12 +153,11 @@ bool Verifier::writeText(const std::filesystem::path &path, const std::string &t
   return false;
 }
 
-std::unordered_map<std::string, CountingVisitor::attributes>
+CountingVisitor::attributes
 Verifier::targetCounts(const std::unordered_map<std::string, CountingVisitor::attributes> &counts,
                        const std::string &target) {
-  std::unordered_map<std::string, CountingVisitor::attributes> result;
-  if (auto it = counts.find(target); it != counts.end()) result.insert(*it);
-  return result;
+  auto it = counts.find(target);
+  return it == counts.end() ? CountingVisitor::attributes{} : it->second;
 }
 
 void Verifier::removeBenchmark(const std::filesystem::path &cPath) {
@@ -291,51 +292,29 @@ std::optional<std::string> Verifier::checkCompilable(std::filesystem::path path)
   return chosen;
 }
 
-std::vector<BenchmarkProperty> Verifier::selectProperties(
-    const std::unordered_map<std::string, CountingVisitor::attributes> &counts) {
-  std::vector<BenchmarkProperty> properties;
-  bool loopsPresent = false;
-  bool intArithPresent = false;
-  bool memsafetyPresent = false;
-  bool reachErrorPresent = false;
-  for (const auto &[name, attr] : counts) {
-    if (!loopsPresent && (attr.Complexity.ForLoops || attr.Complexity.WhileLoops)) {
-      loopsPresent = true;
-      properties.push_back({"../properties/termination.prp", true});
-    }
-    if (!intArithPresent && attr.Complexity.Operations) {
-      // The operations check is pretty naive as it counts any/all binary and
-      // unary operations with side effects
-      intArithPresent = true;
-      properties.push_back({"../properties/no-overflow.prp", true});
-    }
-    // valid-memsafety.prp bundles deref/free/memtrack CHECKs in one file
-    if (!memsafetyPresent &&
-        (attr.Features.PointerDeref || attr.Features.MemAlloc || attr.Features.MemFree)) {
-      memsafetyPresent = true;
-      properties.push_back({"../properties/valid-memsafety.prp", true});
-    }
-    if (!reachErrorPresent && attr.Features.ReachError) {
-      reachErrorPresent = true;
-      properties.push_back({"../properties/unreach-call.prp", true});
-    }
-    if (loopsPresent && intArithPresent && memsafetyPresent && reachErrorPresent) break;
-  }
+std::vector<std::string> Verifier::selectProperties(const CountingVisitor::attributes &attr) {
+  std::vector<std::string> properties;
+  if (attr.Complexity.ForLoops || attr.Complexity.WhileLoops)
+    properties.push_back("../properties/termination.prp");
+  if (attr.Complexity.Operations) properties.push_back("../properties/no-overflow.prp");
+  // valid-memsafety.prp bundles deref/free/memtrack CHECKs in one file
+  if (attr.Features.PointerDeref || attr.Features.MemAlloc || attr.Features.MemFree)
+    properties.push_back("../properties/valid-memsafety.prp");
+  if (attr.Features.ReachError) properties.push_back("../properties/unreach-call.prp");
   return properties;
 }
 
-void Verifier::writeBenchmarkTask(
-    std::filesystem::path cPath,
-    const std::unordered_map<std::string, CountingVisitor::attributes> &counts,
-    const std::string &languageStandard) {
+void Verifier::writeBenchmarkTask(std::filesystem::path cPath,
+                                  const CountingVisitor::attributes &counts,
+                                  const std::string &languageStandard) {
   std::filesystem::path ymlPath = cPath;
   ymlPath.replace_extension(".yml");
 
   std::string inputFile = cPath.stem().string() + ".i";
-  std::vector<BenchmarkProperty> properties = selectProperties(counts);
+  std::vector<std::string> properties = selectProperties(counts);
   bool trivial = properties.empty();
   if (trivial) { // main's `if (0) reach_error();` stub makes unreach-call trivially true
-    properties.push_back({"../properties/unreach-call.prp", true});
+    properties.push_back("../properties/unreach-call.prp");
     debugLog(1, "[verify] WARN: no properties selected, using trivial unreach-call for " +
                     cPath.string());
   }
@@ -354,10 +333,8 @@ void Verifier::writeBenchmarkTask(
     out << "# No property selected from the code; unreach-call holds trivially via main's\n"
         << "# `if (0) reach_error();` stub.\n";
   out << "properties:\n";
-  for (const BenchmarkProperty &prop : properties) {
-    out << "  - property_file: " << prop.propertyFile << "\n"
-        << "    expected_verdict: " << (prop.expectedVerdict ? "true" : "false") << "\n";
-  }
+  for (const std::string &property : properties)
+    out << "  - property_file: " << property << "\n";
   out << "\n"
       << "options:\n"
       << "  language: C\n"

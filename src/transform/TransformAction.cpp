@@ -41,6 +41,8 @@ IncludeFinder::IncludeFinder(clang::SourceManager &SM, clang::Rewriter &rewriter
 // assert(cond) expands with the macro name token first and the closing paren
 // last, so Range brackets exactly the text to replace. Only `assert(` and the
 // closing `)` are replaced, leaving cond's text free for havocking calls in it.
+// The replacement stays an expression, as assert is: a statement would capture
+// a following `else` and could not sit inside a larger expression.
 void AssertRewriter::MacroExpands(const clang::Token &MacroNameTok,
                                   const clang::MacroDefinition &MD, clang::SourceRange Range,
                                   const clang::MacroArgs *) {
@@ -64,8 +66,8 @@ void AssertRewriter::MacroExpands(const clang::Token &MacroNameTok,
 
   debugLog(3, "[transform] rewrote assert(" + cond.str() + ") -> reach_error()");
   clang::SourceLocation begin = charRange.getBegin();
-  _Rewriter.ReplaceText(begin, openParen + 1, "if (!(");
-  _Rewriter.ReplaceText(begin.getLocWithOffset(closeParen), 1, ")) reach_error()");
+  _Rewriter.ReplaceText(begin, openParen + 1, "((");
+  _Rewriter.ReplaceText(begin.getLocWithOffset(closeParen), 1, ") ? (void)0 : reach_error())");
 }
 
 AssertRewriter::AssertRewriter(clang::SourceManager &SM, clang::Rewriter &rewriter,
