@@ -14,33 +14,26 @@ different part of the pipeline.
 All commands below are run from the `argv-c-transformer` repo root. Two
 config files are checked in for this tutorial:
 
-- `docs/tutorial/download.config` - `Downloader.py`'s own config, used only
-  for step 1 below.
+- `docs/tutorial/download.config` - `downloader.py`'s own config, used only
+  for step 1 below. It names the repo to download and where to put it.
 - `docs/tutorial/tutorial.config` - read by `filter`/`transform`/`verify`
-  (steps 2-4); `Downloader.py` never reads this one.
+  (steps 2-4). It names each stage's directory and sets one threshold.
 
-They're kept separate because `Downloader.py` is a standalone step never
-invoked by the C++ pipeline (see `../../README.md`'s Downloader section) and
-reads its config with Python's `configparser`, keyed by section, while the
-C++ side (`ConfigParser.hpp`) ignores section headers entirely and just
-looks for known `key = value` pairs wherever they appear.
-
-Both point at the same paths this tutorial uses
-(`docs/tutorial/source-files`, `docs/tutorial/filtered-files`,
-`docs/tutorial/transformed-files`, `docs/tutorial/benchmark-files`).
-
-For this tutorial we will use `docs/tutorial/download.config` and
-`docs/tutorial/tutorial.config`. The former defines the repo to download
-and a destination path, while the latter has intermediate directory
-locations as well as complexity threshold and file settings for each stage.
-Have a quick look at them to familiarize yourself with some of the available
-settings.
+They're separate because `downloader.py` is a standalone script the C++
+pipeline never invokes (see `../../README.md`'s Downloader section). Have a
+quick look at both to see some of the available settings. Every path they use
+is under `docs/tutorial/` (`source-files`, `filtered-files`,
+`transformed-files`, `benchmark-files`).
 
 ## 0. Prerequisites
 
-If you haven't already, follow the steps in the `README` to build the project.
-This tutorial is intended to walk through each separate stage to demonstrate
-the pipeline, and so we will invoke them separately from the build directory.
+Build the project first, by either route in the `README`: the install script
+or a manual build both leave the stage binaries in `build/`. The tutorial runs
+each stage separately from there to show what it does; `argv-c` runs all three
+in one go. Python 3 is needed for step 1 only.
+
+Each stage stops if its output directory already holds files, so to repeat a
+step, delete that step's directory under `docs/tutorial/` first.
 
 ## 1. Download
 
@@ -51,16 +44,11 @@ config path as shown:
 ./scripts/downloader.py docs/tutorial/download.config
 ```
 
-Normally, `downloader.py` reads a CSV index of repositories and clones every
-one that meets `language`/`minRepoLoC`/`minNumStars` criteria (see
-`README.md`'s Downloader section and `scripts/downloader.config`).
-`Downloader.py` alternatively accepts a `repo` setting under `[Downloader]`
-that just downloads `repo`, no criteria applied, as seen above.
-
-You'll see some `KeyError: ... On Setting ...` lines in the output. Those
-are `Downloader.py` warning that `projectCount`/`csv` aren't set in the
-config. That's expected and harmless here: those settings only matter for
-the CSV-driven flow, which the `repo` setting bypasses.
+Normally, `downloader.py` reads a CSV index of repositories and downloads the
+`.c`/`.h` files of every one that meets the config's column filters, such as
+`language` or `stars` (see `README.md`'s Downloader section and
+`scripts/downloader.config`). It alternatively accepts a `repo` setting under
+`[Downloader]` that downloads just that repo, no criteria applied, as here.
 
 The result is the file:
 
@@ -94,6 +82,9 @@ Three things happened:
   parameter-type gate, not from complexity thresholds (see `../Design.md`'s
   *Main Handling* section).
 
+A function "survives" when the generated harness will be able to call it; the
+rest are kept only as declarations.
+
 `add` and `print_point` keep their prototypes (`int add(int a, int b);`, not
 a deleted declaration). This matters for the next stage: Transform's
 `HavocCallsVisitor` needs the prototype to know `add`'s return type when it
@@ -110,20 +101,26 @@ Now we have `docs/tutorial/transformed-files/natsteven_argc-example_src_example.
 Walking through what changed:
 
 - **Havoc calls** - `add(total, i)` inside `sum_range` became
-  `__VERIFIER_nondet_int()`. `add` is declared in this file (even though its
-  body is gone), so its call sites are havocked rather than kept as-is; the
-  `int` return type came from the surviving prototype. `print_point(p)`
-  inside the old `main` became an empty statement (`;`) since `print_point`
-  returns `void` - a dropped call, not a havocked one.
+  `__VERIFIER_nondet_int()`, a value the verifier treats as any `int`. `add`
+  is declared in this file (even though its body is gone), so its call sites
+  are havocked rather than kept as-is; the `int` return type came from the
+  surviving prototype. In the old `main`, `sum_range(10)` became
+  `__VERIFIER_nondet_int()` the same way, and `print_point(p);` was erased
+  outright, since a `void` call has no value to replace.
+- **Prototypes dropped** - with no call left that names them, the bare `add`
+  and `print_point` prototypes were removed. Their comments stay.
 - **Main generation** - the original `main` was renamed to `original_main`.
   A fresh `int main(void)` was appended that calls every function that still
-  has a real body: `sum_range` (with a havocked `int` argument) and
-  `original_main` (called with no arguments, since it took no parameters).
-  `add` and `print_point` are prototypes only (`isThisDeclarationADefinition`
-  is false for both), so they're skipped. They exist only so return types
-  could be resolved during havocking.
-- **Verifier declaration** - `extern int __VERIFIER_nondet_int(void);` was
-  inserted at the top, the one nondet suffix this file ended up needing.
+  has a body, each in its own `{ ... }` block: `sum_range` (with a havocked
+  `int` argument) and `original_main` (with no arguments, since it took none).
+  It ends with `if (0) reach_error();`, which gives every benchmark a
+  reference to `reach_error`, the function SV-COMP's reachability property
+  is defined over.
+- **Prelude** - five `#define __HAVOC_*` bounds and
+  `#include "argv_c_harness.h"` were inserted at the top. The header declares
+  the `__VERIFIER_nondet_*` functions and defines the helpers a harness may
+  use; the bounds size the storage built for pointer parameters (none here)
+  and can be edited in the benchmark afterwards.
 - **Filename flattening** - the nested path
   `natsteven/argc-example/src/example.c` became
   `natsteven_argc-example_src_example.c`: `Transformer::flattenedOutputPath`
@@ -131,8 +128,9 @@ Walking through what changed:
 
 Transform is purely source→source - just this one `.c` file is written.
 Everything else a benchmark needs (a re-check that havocking didn't shrink a
-function below threshold, the compile check, the `.yml` task file, and
-preprocessing to `.i`) is the next stage's job.
+function below threshold, the compile check, the split into one benchmark per
+function, the `.yml` task file, and preprocessing to `.i`) is the next stage's
+job.
 
 ## 4. Verify
 
@@ -143,23 +141,34 @@ preprocessing to `.i`) is the next stage's job.
 Output, in `docs/tutorial/benchmark-files/`:
 
 ```
-natsteven_argc-example_src_example.c
-natsteven_argc-example_src_example.i
-natsteven_argc-example_src_example.yml
+argv_c_harness.h
+natsteven_argc-example_src_example__original_main.c
+natsteven_argc-example_src_example__original_main.i
+natsteven_argc-example_src_example__original_main.yml
+natsteven_argc-example_src_example__sum_range.c
+natsteven_argc-example_src_example__sum_range.i
+natsteven_argc-example_src_example__sum_range.yml
 ```
 
-The `.c` here is identical to Transform's output above: Verify reparses
-it fresh (Transform's edits are Rewriter text edits, not AST edits, so only a
-fresh parse sees the post-transform shape), re-applies the `ForLoops`
-threshold per function, and finds nothing to repair - `sum_range` still has
-its loop, and the generated `main`/`original_main` are exempt from the
-re-check anyway. A file where havocking dropped a function below threshold
-would come out repaired or discarded instead.
+Verify reparses Transform's output from scratch (Transform's edits are
+Rewriter text edits, not AST edits, so only a fresh parse sees the
+post-transform shape) and re-applies the `ForLoops` threshold per function.
+Both `sum_range` and `original_main` still have their loop, so nothing is
+repaired; a function that havocking dropped below a threshold would lose its
+body and its call in `main`. The generated `main` itself is exempt.
 
-The `.yml` task file is what the SV-COMP benchmark runner consumes.
+The file is then checked to compile, and split into **one benchmark per
+function `main` calls**: each `.c` is the transformed file with only that
+function's block left in `main`, so a verifier's answer is about that one
+function. `argv_c_harness.h` is written once for all of them.
+
+Each `.yml` task file is what the SV-COMP benchmark runner consumes.
 `input_files` points at the preprocessed `.i` (produced by
-`Verifier::preprocess`), not the `.c` directly. The properties are detected
-(`termination` for loops + `no-overflow` for integer arithmetic).
+`Verifier::preprocess`), not the `.c` directly, and `language_version` is the
+lowest C standard the file compiled under. The properties are chosen from what
+the function does - here `termination` for the loop and `no-overflow` for the
+signed arithmetic - and are listed without an expected verdict, because the
+pipeline does not know whether they hold.
 
 ## Where to go next
 
@@ -167,6 +176,6 @@ The `.yml` task file is what the SV-COMP benchmark runner consumes.
   quirks behind the pipeline (unsupported types, intraprocedural-by-design,
   pointer-return havocking, etc.)
 - `settings.config` at the repo root - every filter/transform/verify setting,
-  with defaults documented inline.
-- `./build/argv-c <config>` - the same filter → transform → verify sequence
-  in one binary, for a real (non-toy) `databaseDir`.
+  documented inline.
+- `argv-c <dir>` or `argv-c <config>` - the same filter → transform → verify
+  sequence in one binary, for a real (non-toy) input.

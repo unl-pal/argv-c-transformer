@@ -15,7 +15,7 @@ uniformly-configured pipeline: Download reads its own config
 (`downloader.config`) and is never invoked by `argv-c`, while Filter,
 Transform, and Verify share `settings.config` via `parsePipelineConfig`
 (`src/common/include/ConfigParser.hpp`). See the [Tutorial](tutorial/Tutorial.md)
-for a worked example of Download → Filter → Transform on a toy repo.
+for a worked example of all four on a toy repo.
 
 ```mermaid
 flowchart LR
@@ -50,32 +50,73 @@ flowchart LR
 
 ## Design Choices and Limitations
 
-### Caller Assumptions
+Terms used throughout:
 
-Wherever the harness chooses a value, it picks one a caller honouring the function's
-contract could pass. A bug that needs a caller outside that assumption is masked; the
-harness never plants a bug no real caller could trigger, so every border leans toward
-masking. A border that is a heuristic should be configurable; "none" in the last column
-marks a candidate for a setting.
+- **Harness**: the generated `int main(void)`, which calls each surviving function once
+  with synthesized arguments. It stands in for a caller the benchmark does not have.
+- **Havoc**: replace something with an arbitrary value. A call to another function in the
+  file is havocked into `__VERIFIER_nondet_<type>()`, SV-COMP's "any value of this type";
+  a pointer is havocked into real storage filled with such values.
+- **Viable**: a pointer type the pipeline can build storage for. A function with a
+  non-viable parameter is not harnessed.
+- **Strip**: reduce a function to its declaration by replacing its body with `;`.
+- **Main file**: the `.c` file being processed, as opposed to anything it includes.
 
-| Assumption | What it masks | Adjust |
-|---|---|---|
-| A pointer parameter is valid and non-NULL, and has storage of its own (no two parameters alias) | A NULL dereference of an unchecked parameter; bugs that need overlapping buffers | none |
-| Storage holds `__HAVOC_STR_MAX`, `__HAVOC_ARRAY_ELEMS` or `__HAVOC_BLOCK_MAX` elements, or a declared `T[N]` | An access past a size some caller could exceed | `havocStrMax`, `havocArrayElems`, `havocBlockMax`; the macros are also retunable in the benchmark |
-| A string parameter is null-terminated inside its buffer | A read past a missing terminator | none |
-| A constant index states the storage a caller provides: `p[99]` gives 100 elements | A caller passing less than the function indexes | none |
-| An integer parameter that indexes a pointer parameter stays inside its storage (`n < K - offset`) | A missing bounds check on `n` | `clampIntegers` |
-| An integer parameter that indexes a constant-size array stays inside it: `buf[n]` with `char buf[16]` gives `n < 16` | The classic overflow of the function's own buffer by an unchecked integer | `clampFixedArrays` |
-| A guard does not exempt an index: `n < 2 ? a[n] : f(n)` still clamps `n` | Bugs on the unguarded side for out-of-range `n` | only by turning the clamp off (`clampIntegers`, `clampFixedArrays`) |
-| A pointer inside storage points at storage of its own, up to the depth bound; past it the function is not harnessed | A NULL or dangling inner pointer | `havocPointerDepth` (0 leaves inner pointers as nondet bytes) |
-| An array of pointers ends in a NULL one past its counted elements, as `argv[argc]` does, so a walk to a NULL sentinel stops; integer clamps count only the elements before it | An off-by-one at index N that writes the slot or reads it without dereferencing (a dereference is still a NULL dereference) | `nullTerminatePointerArrays` |
-| `argc` is in range and each `argv` row is a terminated string of `__HAVOC_STR_MAX` bytes | Bugs at more or longer arguments | `havocArgcMin`, `havocArgcMax`, `havocStrMax` |
-| A havocked call returns valid storage, never NULL, and its writes to globals and pointer-free out-parameters are dropped (a call that would initialize a pointer through one is rejected) | Unhandled NULL returns; bugs that need the callee's side effects | none (see "Intraprocedural by Design") |
-| A havocked return the caller never frees owns no heap memory (it gets static storage) | A callee that allocates a result its caller leaks | none (see "Memory Tracking") |
+The sections run from what a benchmark is, through how values and pointers are
+synthesized and what that assumes, to the supporting machinery and the known gaps.
 
-Two boundaries go the other way and stay covered: a function that frees its pointer
-parameter, or returns memory `main` discards, is reported, because the caller's half of
-that contract isn't part of the benchmark (see "Memory Tracking").
+### Intraprocedural by Design
+
+Each function body is made self-contained: calls to other functions *in the same file*
+are replaced with nondeterministic values (havocked). This means the benchmark exercises
+each function in isolation; interprocedural reasoning is not tested. Library calls
+(C stdlib, system headers) are kept because they have well-known semantics that verifiers
+model directly.
+
+### Body-Stripping vs Deletion
+
+Removed functions are body-stripped to bare prototypes (`void f(int x);`), not deleted
+entirely. This is intentional: the Transform step's `HavocCallsVisitor` needs the
+callee's declaration to resolve its return type when replacing calls. Without the
+prototype, the return type would be unknown and the havoc replacement couldn't determine
+which `__VERIFIER_nondet_*` variant to use.
+
+### Main Handling
+
+`main` receives special treatment throughout the pipeline:
+
+- **Filter**: subject to the same complexity/feature thresholds as any other function; a
+  `main` that doesn't meet them gets body-stripped too. It's exempt only from the
+  parameter-type gate, so its `argc`/`argv` pointer params never trigger removal on their
+  own.
+- **Transform**: renamed to `original_main` and called from a synthesized `main(void)`.
+  For `main(int, char**)`, the pointer params have a well-defined contract (unlike an
+  arbitrary `void *`), so we synthesize a realistic `argc`/`argv` using havocked C strings
+  rather than skipping the function.
+- **Verify**: the *generated* `main` is exempt from the threshold re-check (it's harness
+  scaffolding, not benchmark content); `original_main` is subject to thresholds like any
+  function, but no parameter gate is re-applied, so its `argc`/`argv` never trigger
+  removal.
+- The `argc` bound (default `1–4`) and `argv` string size (default `16` bytes) keep the
+  verifier's state space bounded. They are emitted into each benchmark as the
+  `__HAVOC_ARGC_MIN` / `__HAVOC_ARGC_MAX` / `__HAVOC_STR_MAX` macros rather than inlined
+  as literals, so a generated benchmark can be retuned without rerunning the pipeline;
+  the values come from `[Havoc Settings]` in the config, falling back to the constants in
+  `src/common/include/HavocBounds.hpp`.
+- `argc` has its own bound rather than sharing `havocArrayElems`, for the same reason
+  any other integer is clamped to its pointers' element count: an integer is bounded by the
+  storage it indexes, and argv's rows are sized `__HAVOC_ARGC_MAX × __HAVOC_STR_MAX`, not
+  by the generic block size. The two also scale differently. An extra array element is
+  usually one scalar, but an extra argument is a whole symbolic string, typically fed
+  through `strcmp`/`getopt`/`atoi`. Tying them together would mean growing arrays to
+  explore array-heavy code also grows every `main(argc, argv)` benchmark's argv. Besides,
+  the right `argc` range follows from the program's CLI contract (how many arguments it
+  expects), which has nothing to do with its data structures.
+- Most programs reject unexpected argument counts early (`if (argc != 3) usage();`),
+  so a loose `argcMax` usually costs little, because the extra values die on a short
+  path. That changes for programs that check only a minimum, or that loop over every
+  argument (`for (i = 1; i < argc; i++)` over files or `getopt` options). There, each
+  extra argument is a full symbolic string the verifier has to parse.
 
 ### Supported Types
 
@@ -86,7 +127,8 @@ Only C builtin primitives have `__VERIFIER_nondet_*` equivalents. The full set (
 `unsigned int`, `long`, `unsigned long`, `long long`, `unsigned long long`, `float`,
 `double`
 
-Types outside this set (structs, unions, enums, typedefs to non-builtins) are
+An enum takes the nondet of its underlying integer type, and a typedef resolves to
+whatever it names. Types outside this set (structs and unions by value) are
 **unsupported for parameter synthesis**. Functions with any unsupported parameter type
 cannot be called in the generated harness and have their bodies stripped during filtering.
 
@@ -96,27 +138,6 @@ rather than inventing an address, so they are supported whenever `planPointer`
 Shapes" and "Pointer Depth" below). A function taking a non-viable pointer is
 body-stripped like any other. The filter gates on the same classifier the transform
 uses, so a pointer-param function survives filtering exactly when the harness can call it.
-
-### Index Usage
-
-Storage sizes and integer clamps come from how the function body indexes memory, not
-from parameter types or names. Each clamp is a caller assumption (see above).
-
-- **Only accesses with a bound count.** An access whose base or index isn't understood is
-  ignored rather than treated as a reason to distrust the rest; the clamps are best-effort,
-  not a sound account of every access.
-- **Constant indices grow storage.** `p[99]` gives `p` 100 elements, since any real
-  caller must supply that much. Evidence never shrinks storage below the default, since
-  an ignored access may reach further.
-- **An integer is clamped against what it indexes**: a pointer parameter's storage, or a
-  constant-size array's length (`clampFixedArrays`). Only a library call's `size_t`
-  arguments count as lengths. An index no value fits (`buf[n + 10]` into `char buf[4]`)
-  is left unclamped, so the overflow stays visible.
-- **Integers that index nothing stay unclamped**, and so does a bounding integer or pointer
-  the body raises, steps or reassigns: its index no longer measures from the value `main`
-  chose.
-- Aliases (`T *q = p;`) and byte-view casts (`(unsigned char *)p`) are not followed, so
-  their indices bound nothing.
 
 ### Pointer Shapes
 
@@ -129,7 +150,8 @@ the two call sites can't drift:
   filled and null-terminated in bounds by `__havoc_cstring_fill`.
 - **`Array`** : a parameter spelled `T[N]`. `ParmVarDecl::getOriginalType()` preserves the
   pre-decay `ConstantArrayType`, so storage uses the declared bound `N` exactly rather than
-  a generic size.
+  a generic size. A `char[N]` is the exception: it is classified `CString` and loses its
+  bound (a known gap).
 - **`Block`** : any other pointer to a sized type, no declared bound available →
   `T b[__HAVOC_ARRAY_ELEMS]`.
 - **`Record`** : a struct/union pointee defined in the main file →
@@ -187,58 +209,53 @@ spelled through its typedef and is fine, and so is an anonymous member embedded 
 (`struct { int *p; };` inside a record): it needs no storage of its own, and its pointer
 fields are reached through the parent as `parent.p`.
 
-### Intraprocedural by Design
+### Index Usage
 
-Each function body is made self-contained: calls to other functions *in the same file*
-are replaced with nondeterministic values (havocked). This means the benchmark exercises
-each function in isolation; interprocedural reasoning is not tested. Library calls
-(C stdlib, system headers) are kept because they have well-known semantics that verifiers
-model directly.
+Storage sizes and integer clamps come from how the function body indexes memory, not
+from parameter types or names. Each clamp is a caller assumption (see below).
 
-### Body-Stripping vs Deletion
+- **Only accesses with a bound count.** An access whose base or index isn't understood is
+  ignored rather than treated as a reason to distrust the rest; the clamps are best-effort,
+  not a sound account of every access.
+- **Constant indices grow storage.** `p[99]` gives `p` 100 elements, since any real
+  caller must supply that much. Evidence never shrinks storage below the default, since
+  an ignored access may reach further.
+- **An integer is clamped against what it indexes**: a pointer parameter's storage, or a
+  constant-size array's length (`clampFixedArrays`). Only a library call's `size_t`
+  arguments count as lengths. An index no value fits (`buf[n + 10]` into `char buf[4]`)
+  is left unclamped, so the overflow stays visible.
+- **Integers that index nothing stay unclamped**, and so does a bounding integer or pointer
+  the body raises, steps or reassigns: its index no longer measures from the value `main`
+  chose.
+- Aliases (`T *q = p;`) and byte-view casts (`(unsigned char *)p`) are not followed, so
+  their indices bound nothing.
 
-Removed functions are body-stripped to bare prototypes (`void f(int x);`), not deleted
-entirely. This is intentional: the Transform step's `HavocCallsVisitor` needs the
-callee's declaration to resolve its return type when replacing calls. Without the
-prototype, the return type would be unknown and the havoc replacement couldn't determine
-which `__VERIFIER_nondet_*` variant to use.
+### Caller Assumptions
 
-### Main Handling
+Wherever the harness chooses a value, it picks one a caller honouring the function's
+contract could pass. A bug that needs a caller outside that assumption is masked; the
+harness never plants a bug no real caller could trigger, so every border leans toward
+masking. A border that is a heuristic should be configurable; "none" in the last column
+marks a candidate for a setting.
 
-`main` receives special treatment throughout the pipeline:
+| Assumption | What it masks | Adjust |
+|---|---|---|
+| A pointer parameter is valid and non-NULL, and has storage of its own (no two parameters alias) | A NULL dereference of an unchecked parameter; bugs that need overlapping buffers | none |
+| Storage holds `__HAVOC_STR_MAX`, `__HAVOC_ARRAY_ELEMS` or `__HAVOC_BLOCK_MAX` elements, or a declared `T[N]` | An access past a size some caller could exceed | `havocStrMax`, `havocArrayElems`, `havocBlockMax`; the macros are also retunable in the benchmark |
+| A string parameter is null-terminated inside its buffer | A read past a missing terminator | none |
+| A constant index states the storage a caller provides: `p[99]` gives 100 elements | A caller passing less than the function indexes | none |
+| An integer parameter that indexes a pointer parameter stays inside its storage (`n < K - offset`) | A missing bounds check on `n` | `clampIntegers` |
+| An integer parameter that indexes a constant-size array stays inside it: `buf[n]` with `char buf[16]` gives `n < 16` | The classic overflow of the function's own buffer by an unchecked integer | `clampFixedArrays` |
+| A guard does not exempt an index: `n < 2 ? a[n] : f(n)` still clamps `n` | Bugs on the unguarded side for out-of-range `n` | only by turning the clamp off (`clampIntegers`, `clampFixedArrays`) |
+| A pointer inside storage points at storage of its own, up to the depth bound; past it the function is not harnessed | A NULL or dangling inner pointer | `havocPointerDepth` (0 leaves inner pointers as nondet bytes) |
+| An array of pointers ends in a NULL one past its counted elements, as `argv[argc]` does, so a walk to a NULL sentinel stops; integer clamps count only the elements before it | An off-by-one at index N that writes the slot or reads it without dereferencing (a dereference is still a NULL dereference) | `nullTerminatePointerArrays` |
+| `argc` is in range and each `argv` row is a terminated string of `__HAVOC_STR_MAX` bytes | Bugs at more or longer arguments | `havocArgcMin`, `havocArgcMax`, `havocStrMax` |
+| A havocked call returns valid storage, never NULL, and its writes to globals and pointer-free out-parameters are dropped (a call that would initialize a pointer through one is rejected) | Unhandled NULL returns; bugs that need the callee's side effects | none (see "Intraprocedural by Design") |
+| A havocked return the caller never frees owns no heap memory (it gets static storage) | A callee that allocates a result its caller leaks | none (see "Memory Tracking") |
 
-- **Filter**: subject to the same complexity/feature thresholds as any other function; a
-  `main` that doesn't meet them gets body-stripped too. It's exempt only from the
-  parameter-type gate, so its `argc`/`argv` pointer params never trigger removal on their
-  own.
-- **Transform**: renamed to `original_main` and called from a synthesized `main(void)`.
-  For `main(int, char**)`, the pointer params have a well-defined contract (unlike an
-  arbitrary `void *`), so we synthesize a realistic `argc`/`argv` using havocked C strings
-  rather than skipping the function.
-- **Verify**: the *generated* `main` is exempt from the threshold re-check (it's harness
-  scaffolding, not benchmark content); `original_main` is subject to thresholds like any
-  function, but no parameter gate is re-applied, so its `argc`/`argv` never trigger
-  removal.
-- The `argc` bound (default `1–4`) and `argv` string size (default `16` bytes) keep the
-  verifier's state space bounded. They are emitted into each benchmark as the
-  `__HAVOC_ARGC_MIN` / `__HAVOC_ARGC_MAX` / `__HAVOC_STR_MAX` macros rather than inlined
-  as literals, so a generated benchmark can be retuned without rerunning the pipeline;
-  the values come from `[Havoc Settings]` in the config, falling back to the constants in
-  `src/common/include/HavocBounds.hpp`.
-- `argc` has its own bound rather than sharing `havocArrayElems`, for the same reason
-  any other integer is clamped to its pointers' element count: an integer is bounded by the
-  storage it indexes, and argv's rows are sized `__HAVOC_ARGC_MAX × __HAVOC_STR_MAX`, not
-  by the generic block size. The two also scale differently. An extra array element is
-  usually one scalar, but an extra argument is a whole symbolic string, typically fed
-  through `strcmp`/`getopt`/`atoi`. Tying them together would mean growing arrays to
-  explore array-heavy code also grows every `main(argc, argv)` benchmark's argv. Besides,
-  the right `argc` range follows from the program's CLI contract (how many arguments it
-  expects), which has nothing to do with its data structures.
-- Most programs reject unexpected argument counts early (`if (argc != 3) usage();`),
-  so a loose `argcMax` usually costs little, because the extra values die on a short
-  path. That changes for programs that check only a minimum, or that loop over every
-  argument (`for (i = 1; i < argc; i++)` over files or `getopt` options). There, each
-  extra argument is a full symbolic string the verifier has to parse.
+Two boundaries go the other way and stay covered: a function that frees its pointer
+parameter, or returns memory `main` discards, is reported, because the caller's half of
+that contract isn't part of the benchmark (see "Memory Tracking").
 
 ### Pointer Returns in Havocking
 
@@ -275,7 +292,7 @@ Pointer storage is on the stack (parameters) or static (returns), except where t
 plant a memory error the input did not have. Hiding a real one is accepted for now.
 
 - **Freed returns get heap storage.** If the enclosing function passes a havocked return
-  to library `free`/`realloc` (`HavocCallsVisitor::resultIsFreed`), stack storage would
+  to library `free`/`realloc` (`HavocCallsVisitor::resultIsFreed`), static storage would
   make a correct free invalid, so the top-level storage is `malloc`'d instead (nested
   storage stays static). The check
   follows the variable or member the result is stored in, and every lvalue it is copied
@@ -288,6 +305,9 @@ plant a memory error the input did not have. Hiding a real one is accepted for n
   that reaches no free (`q = p; q = other; free(q);`), whose heap storage leaks.
 - **Accepted gaps.** A real callee that allocates a result the caller never frees has
   its leak hidden; that needs interprocedural analysis.
+- **Known gaps.** A result freed without first being stored in a variable or member
+  (`free(f())`, `a[i] = f(); free(a[i])`) is not recognized and gets static storage, a
+  planted invalid free.
 - **Future: reaching definitions.** Running the check over `clang::CFG` would give heap
   exactly when the result can reach a free, removing the planted leak above without
   anything outside the function.
@@ -328,7 +348,8 @@ residue is erased, but only under a deliberately narrow rule:
 
 The second condition is the important one. Without it the pass becomes a
 dead-code eliminator, and a benchmark would diff against upstream in places
-havocking never touched. Pure-but-untouched code stays exactly as written.
+havocking never touched. Pure-but-untouched code stays exactly as written,
+including an empty loop or branch the author wrote (`while (x > 5) {}`).
 
 A havocked call counts as side-effect-free because the transform is
 intraprocedural: the callee's writes to globals and out-parameters are discarded
@@ -364,9 +385,9 @@ types we enforce during transformation:
 
 Filter and Transform resolve each file's quoted `#include "..."` directives against a
 `HeaderIndex` (`src/common/include/IncludeIndex.hpp`) built once per run over
-`databaseDir`, passing matches to Clang as `-I` search paths (`runToolOnFile`'s
-`extraIncludeDirs`) so project-local headers actually parse instead of just being
-stripped later. Basename collisions across the tree are disambiguated only by rebasing
+`databaseDir`, passing matches to Clang as `-iquote` search paths (`runToolOnFile`'s
+`extraIncludeDirs`, quote-only so a project header never shadows a system one) so
+project-local headers actually parse instead of just being stripped later. Basename collisions across the tree are disambiguated only by rebasing
 the include's own subdirectory components onto the candidate directory; a spec with no
 subdirectory that still matches more than one candidate just takes the closest one.
 
@@ -391,11 +412,13 @@ as raw text.
 
 Transform installs a second `PPCallbacks` hook alongside `IncludeFinder`: `AssertRewriter`
 (`src/transform/include/TransformAction.hpp`, implemented in `TransformAction.cpp`) rewrites
-every `assert(cond)` invocation in the main file into `if (!(cond)) reach_error();`. It
+every `assert(cond)` invocation in the main file into `((cond) ? (void)0 : reach_error())`,
+an expression like `assert` itself, so it cannot capture a following `else` and still works
+inside a larger expression. It
 fires on `MacroExpands`, checks the expanded macro is function-like and named `assert`, and
 locates the invocation's opening `(` and closing `)` in its source text — no AST node for
 the call exists yet at that point in the pipeline. Only those two pieces are replaced
-(`assert(` → `if (!(`, `)` → `)) reach_error()`), so the condition text stays editable by
+(`assert(` → `((`, `)` → `) ? (void)0 : reach_error())`), so the condition text stays editable by
 later passes, e.g. havocking a call inside it. `reach_error` itself is defined
 unconditionally in `argv_c_harness.h` as `void reach_error(void) { assert(0); }`; that
 `assert` is never touched because it lives outside the main file, so there's no
@@ -421,10 +444,11 @@ by structural signal:
 - `PointerDeref`, `MemAlloc`, or `MemFree` → `valid-memsafety.prp` (one file bundling the
   deref/free/memtrack CHECKs)
 
-`writeBenchmarkTask` then emits the `.yml`: each selected property as an
-`expected_verdict: true` block (a generated benchmark is never a deliberately-planted-bug
-one, so every selected property is asserted to hold), pointing at `../properties/<name>.prp`
-relative to `benchmarkDir`. When no signal selects anything, `unreach-call.prp` is attached
+`writeBenchmarkTask` then emits the `.yml`: each selected property as a `property_file`
+entry pointing at `../properties/<name>.prp` relative to `benchmarkDir`, with no
+`expected_verdict`. The pipeline selects which properties are worth checking; it has no
+ground truth for whether real code satisfies them (`return a + b;` on nondet ints
+overflows), and BenchExec runs a task without one. When no signal selects anything, `unreach-call.prp` is attached
 anyway: every generated `main` ends with `if (0) reach_error();`, so the property is trivially
 true and the task still has something to check. Such a `.yml` carries a comment saying so,
 and verify logs a warning naming the benchmark.
@@ -455,7 +479,7 @@ post-transform re-check.
   one is rejected and its enclosing function discarded (see "Rejected Calls" above). A
   pointer *to* a struct/union is a separate case — see "Pointer Shapes" and "Pointer
   Depth".
-- **Variadic functions** (e.g. `printf`-style): skipped with a warning; no way to
+- **Variadic functions** (e.g. `printf`-style): not harnessed; no way to
   synthesize a meaningful argument list
 - **Function pointers, as a parameter or a return**: never viable (see "Pointer Shapes"),
   so a parameter of this kind is unsupported and a returning call is rejected
@@ -480,14 +504,13 @@ post-transform re-check.
   `#define` body (which havocs every expansion). A call with no single contiguous spelling
   (`#define WRAP(f) (f(1) + 1)`) is rejected and its enclosing function discarded, so a
   benchmark never silently stays interprocedural.
-- **K&R-style (old-style) declarations**: the pipeline assumes ANSI-prototyped function
-  declarations throughout (parameter typing, the filter's parameter-type gate, and
-  `HavocCallsVisitor`'s callee resolution all read from `FunctionDecl::parameters()`).
-  Old-style `int f(a, b) int a, b; { ... }` definitions are not explicitly detected or
-  special-cased, and their behavior through the pipeline is untested
-- **Typedef'd types**: a typedef to a supported builtin (e.g. `typedef int myint`) resolves
-  correctly via `getAs<BuiltinType>()`, but a typedef to an unsupported type (e.g.
-  `typedef struct foo bar`) is treated as unsupported
+- **K&R-style (old-style) definitions**: `int f(a, b) int a, b; { ... }` is handled only
+  as far as stripping goes (a stripped one becomes the old-style declaration `int f();`).
+  Everything else reads `FunctionDecl::parameters()` as for a prototyped function, and
+  that path has little test coverage
+- **Arguments of a havocked call**: the whole call is replaced, arguments included, so a
+  side effect written inside one is lost: `get(a, i++)` becomes a nondet value and `i` is
+  no longer incremented, which can turn a terminating loop into a non-terminating one
 
 ## Internal Structure: the Clang AST Pipeline Pattern
 
@@ -519,7 +542,7 @@ flowchart TB
 
     subgraph transformC["Transform consumers (in order)"]
         T1["HavocCallsConsumer<br/>havoc in-file calls"]
-        T2["MainGenConsumer<br/>rename main, synthesize int main(void),<br/>insert argv_c_harness.h include"]
+        T2["MainGenConsumer<br/>rename main, synthesize int main(void),<br/>insert __HAVOC_* bounds + argv_c_harness.h include"]
         T3["AddStdIncludesConsumer<br/>re-inject needed standard headers"]
         T1 --> T2 --> T3
     end
