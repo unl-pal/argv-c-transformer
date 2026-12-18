@@ -133,9 +133,20 @@ private:
         if (!_C.hasSameUnqualifiedType(callee->getParamDecl(k)->getType(), _C.getSizeType()))
           continue;
         std::optional<Term> length = upper(call->getArg(k), call);
-        if (length && length->param) record(*target, {length->param, length->offset - 1});
+        if (!length) continue;
+        if (length->param) record(*target, {length->param, length->offset - 1});
+        else if (target->pointer && length->offset > 0 && length->offset <= kMaxConstantLength)
+          record(*target, {std::nullopt, elementsFor(buffer, length->offset) - 1});
       }
     }
+  }
+
+  /// Elements of @p buffer's pointee that @p bytes covers; bytes themselves when it is unsized.
+  int64_t elementsFor(const clang::Expr *buffer, int64_t bytes) const {
+    clang::QualType pointee = stripped(buffer)->getType()->getPointeeType();
+    if (pointee.isNull() || pointee->isIncompleteType()) return bytes;
+    int64_t size = _C.getTypeSizeInChars(pointee).getQuantity();
+    return size > 0 ? (bytes + size - 1) / size : bytes;
   }
 
   /// What @p base indexes: a pointer param, a constant-size array (local, global or field), or
@@ -298,6 +309,7 @@ private:
     ~DepthGuard() { --depth; }
   };
   static constexpr unsigned kMaxDepth = 64;
+  static constexpr int64_t kMaxConstantLength = 1 << 20; // larger is a "no limit" sentinel
 
   clang::ASTContext &_C;
   clang::ParentMap _PM;

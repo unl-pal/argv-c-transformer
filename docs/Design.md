@@ -150,8 +150,8 @@ the two call sites can't drift:
   filled and null-terminated in bounds by `__havoc_cstring_fill`.
 - **`Array`** : a parameter spelled `T[N]`. `ParmVarDecl::getOriginalType()` preserves the
   pre-decay `ConstantArrayType`, so storage uses the declared bound `N` exactly rather than
-  a generic size. A `char[N]` is the exception: it is classified `CString` and loses its
-  bound (a known gap).
+  a generic size. A `char[N]` is classified `CString` but keeps its declared
+  bound.
 - **`Block`** : any other pointer to a sized type, no declared bound available →
   `T b[__HAVOC_ARRAY_ELEMS]`.
 - **`Record`** : a struct/union pointee defined in the main file →
@@ -218,8 +218,10 @@ from parameter types or names. Each clamp is a caller assumption (see below).
   ignored rather than treated as a reason to distrust the rest; the clamps are best-effort,
   not a sound account of every access.
 - **Constant indices grow storage.** `p[99]` gives `p` 100 elements, since any real
-  caller must supply that much. Evidence never shrinks storage below the default, since
-  an ignored access may reach further.
+  caller must supply that much. A constant library length does the same, converted from
+  bytes to elements (`memset(p, 0, 64)` gives an `int *p` 16), unless it is above 1 MiB,
+  which is read as a "no limit" sentinel and ignored. Evidence never shrinks storage below
+  the default, since an ignored access may reach further. `Opaque` storage is not grown.
 - **An integer is clamped against what it indexes**: a pointer parameter's storage, or a
   constant-size array's length (`clampFixedArrays`). Only a library call's `size_t`
   arguments count as lengths. An index no value fits (`buf[n + 10]` into `char buf[4]`)
