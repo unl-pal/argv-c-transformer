@@ -226,11 +226,22 @@ std::optional<StoreTarget> lvalueTarget(const clang::Expr *E) {
   if (!E) return std::nullopt;
   E = E->IgnoreParenCasts();
   std::vector<const clang::FieldDecl *> fields;
-  while (const auto *member = clang::dyn_cast<clang::MemberExpr>(E)) {
-    const auto *field = clang::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
-    if (!field) return std::nullopt;
-    fields.insert(fields.begin(), field);
-    E = member->getBase()->IgnoreParenCasts();
+  while (true) {
+    if (const auto *member = clang::dyn_cast<clang::MemberExpr>(E)) {
+      const auto *field = clang::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
+      if (!field) return std::nullopt;
+      fields.insert(fields.begin(), field);
+      E = member->getBase()->IgnoreParenCasts();
+    } else if (const auto *subscript = clang::dyn_cast<clang::ArraySubscriptExpr>(E)) {
+      fields.insert(fields.begin(), nullptr);
+      E = subscript->getBase()->IgnoreParenCasts();
+    } else if (const auto *deref = clang::dyn_cast<clang::UnaryOperator>(E);
+               deref && deref->getOpcode() == clang::UO_Deref) {
+      fields.insert(fields.begin(), nullptr);
+      E = deref->getSubExpr()->IgnoreParenCasts();
+    } else {
+      break;
+    }
   }
   const auto *ref = clang::dyn_cast<clang::DeclRefExpr>(E);
   const auto *var = ref ? clang::dyn_cast<clang::VarDecl>(ref->getDecl()) : nullptr;
@@ -238,29 +249,43 @@ std::optional<StoreTarget> lvalueTarget(const clang::Expr *E) {
   return StoreTarget{var->getCanonicalDecl(), std::move(fields)};
 }
 
-// Where call E's value is stored: the variable it initializes or the lvalue it is assigned to
-std::optional<StoreTarget> storeTarget(const clang::CallExpr *E, clang::ASTContext &C) {
+bool namesFree(const clang::CallExpr *call) {
+  const clang::FunctionDecl *callee = call->getDirectCallee();
+  return callee && callee->getIdentifier() && call->getNumArgs() > 0 &&
+         (callee->getName() == "free" || callee->getName() == "realloc");
+}
+
+/** What consumes a call's value, looking through parens, casts and conditional arms. */
+struct ValueUse {
+  clang::DynTypedNode user;
+  const clang::Expr *operand; // the child of `user` carrying the value
+};
+
+std::optional<ValueUse> valueUse(const clang::CallExpr *E, clang::ASTContext &C) {
   clang::DynTypedNode node = clang::DynTypedNode::create(*E);
   while (true) {
     clang::DynTypedNodeList parents = C.getParents(node);
     if (parents.empty()) return std::nullopt;
-    if (const auto *var = parents[0].get<clang::VarDecl>())
-      return StoreTarget{var->getCanonicalDecl(), {}};
     const auto *parent = parents[0].get<clang::Expr>();
-    if (!parent) return std::nullopt;
-    if (const auto *assign = clang::dyn_cast<clang::BinaryOperator>(parent)) {
-      if (assign->getOpcode() != clang::BO_Assign || assign->getRHS() != node.get<clang::Expr>())
-        return std::nullopt;
-      return lvalueTarget(assign->getLHS());
-    }
-    if (const auto *cond = clang::dyn_cast<clang::ConditionalOperator>(parent)) {
-      if (cond->getCond() == node.get<clang::Expr>()) return std::nullopt;
-    } else if (!clang::isa<clang::ParenExpr, clang::ImplicitCastExpr, clang::CStyleCastExpr>(
-                   parent)) {
-      return std::nullopt;
-    }
+    const auto *cond = parent ? clang::dyn_cast<clang::ConditionalOperator>(parent) : nullptr;
+    bool transparent =
+        parent &&
+        (cond ? cond->getCond() != node.get<clang::Expr>()
+              : clang::isa<clang::ParenExpr, clang::ImplicitCastExpr, clang::CStyleCastExpr>(
+                    parent));
+    if (!transparent) return ValueUse{parents[0], node.get<clang::Expr>()};
     node = parents[0];
   }
+}
+
+// Where a call's value is stored: the variable it initializes or the lvalue it is assigned to
+std::optional<StoreTarget> storeTarget(const ValueUse &use) {
+  if (const auto *var = use.user.get<clang::VarDecl>())
+    return StoreTarget{var->getCanonicalDecl(), {}};
+  const auto *assign = use.user.get<clang::BinaryOperator>();
+  if (!assign || assign->getOpcode() != clang::BO_Assign || assign->getRHS() != use.operand)
+    return std::nullopt;
+  return lvalueTarget(assign->getLHS());
 }
 
 std::string locString(clang::SourceManager &mgr, clang::SourceLocation loc) {
@@ -418,7 +443,11 @@ const clang::FunctionDecl *HavocCallsVisitor::enclosingFunction(const clang::Cal
 }
 
 bool HavocCallsVisitor::resultIsFreed(const clang::CallExpr *E) const {
-  std::optional<StoreTarget> target = storeTarget(E, *_C);
+  std::optional<ValueUse> use = valueUse(E, *_C);
+  if (!use) return false;
+  if (const auto *call = use->user.get<clang::CallExpr>()) // free(f())
+    return namesFree(call) && call->getArg(0) == use->operand && !classifyCall(call, *_C, _Havoc);
+  std::optional<StoreTarget> target = storeTarget(*use);
   const clang::FunctionDecl *func = enclosingFunction(E);
   if (!target || !func || !func->getBody()) return false;
   const std::vector<StoreTarget> &freed = freedLvalues(func);
@@ -445,9 +474,7 @@ HavocCallsVisitor::freedLvalues(const clang::FunctionDecl *func) const {
       std::optional<HavocAction> action = classifyCall(call, *_C, _Havoc);
       if (action && action->mode != HavocAction::Mode::Reject)
         continue; // replaced outright, arguments included
-      const clang::FunctionDecl *callee = call->getDirectCallee();
-      if (!action && callee && callee->getIdentifier() && call->getNumArgs() > 0 &&
-          (callee->getName() == "free" || callee->getName() == "realloc"))
+      if (!action && namesFree(call))
         if (std::optional<StoreTarget> arg = lvalueTarget(call->getArg(0)))
           freed.push_back(std::move(*arg));
     } else if (const auto *assign = clang::dyn_cast<clang::BinaryOperator>(S)) {

@@ -18,10 +18,10 @@
 #include <string>
 #include <vector>
 
-/** An lvalue naming a variable or a member chain within one (`v`, `s.a.b`, `s->buf`). */
+/** An lvalue naming a variable or a path within one (`v`, `s.a.b`, `s->buf`, `a[i]`, `*p`). */
 struct StoreTarget {
   const clang::VarDecl *base;
-  std::vector<const clang::FieldDecl *> fields; // member path from base to the lvalue
+  std::vector<const clang::FieldDecl *> fields; // path from base; null = any element or `*`
   bool operator==(const StoreTarget &) const = default;
 };
 
@@ -201,8 +201,8 @@ private:
                           const std::string &where);
 
   /**
-   * @brief True if the variable or member that stores E's value is in its enclosing function's
-   *        freedLvalues.
+   * @brief True if E's value is passed straight to a library free, or the lvalue that stores it
+   *        is in its enclosing function's freedLvalues.
    */
   bool resultIsFreed(const clang::CallExpr *E) const;
 
