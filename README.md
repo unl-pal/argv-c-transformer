@@ -36,16 +36,16 @@ Otherwise the tool can be pointed to any local repositories as the user desires.
 ## Setup
 
 `argv-c` is the one binary most users need. It runs the whole filter ->
-transform -> verify pipeline (see [Running](#running)). For simplicity an
-install script is provided and more granular control, build instructions
-are below.
+transform -> verify pipeline (see [Running](#running)). The install script
+below is the quickest way to get it; manual build instructions follow for
+more control.
 
 ### Quick build and install (script)
 
 There's no prebuilt binary because `argv-c` dynamically links `libclang-cpp`/`libLLVM`
-at runtime. Instead, clone the repo and run the install script, which checks
-whether a compatible clang (LLVM 20+) is already on `PATH` and, if so, builds
-and installs `argv-c` for you.
+at runtime. Instead, clone the repo and run the install script, which sets up
+the toolchain if needed, then builds and installs `argv-c`. It uses `sudo` for
+package installs and for the default install prefix.
 
 ```sh
 git clone https://github.com/unl-pal/argv-c-transformer
@@ -57,7 +57,9 @@ cd argv-c-transformer
 By default the script pins the environment to SV-COMP's (see
 [Reproducibility](#reproducibility)): it builds against Clang 20, installing it
 via apt or Homebrew if needed, and fetches the pinned system headers, which
-`argv-c` then uses automatically. Where Clang 20 isn't available (e.g. Arch),
+`argv-c` and the `build/` binaries then use automatically. It leaves a full
+build in `build/`, so the [tests](#testing) and the
+[tutorial](docs/tutorial/Tutorial.md) work straight after it. Where Clang 20 isn't available (e.g. Arch),
 it builds with the newest Clang 20+ on `PATH` and warns. `--any-clang` accepts
 any Clang 20+ without looking for 20, and `--no-sysroot` skips the headers.
 
@@ -94,16 +96,20 @@ sudo dnf install cmake ninja-build clang clang-devel llvm-devel lld \
   zlib-devel libzstd-devel libedit-devel
 ```
 
-Other package managers should have LLVM/Clang 20+ available too
+Other package managers should have LLVM/Clang 20+ available too.
 
 ### Build
 
-This project uses CMake and Ninja. To build it run:
+This project uses CMake and Ninja. To build it (as a Release build unless
+`CMAKE_BUILD_TYPE` says otherwise) run:
 
 ```sh
 cmake -B build -S . -G Ninja
 ninja -C build
 ```
+
+On Debian/Ubuntu, where the packages install `clang-20` rather than `clang`,
+point CMake at it as shown under [Pinned Clang](#pinned-clang).
 
 Each stage's binary and the full `argv-c` version can then be found and run from
 the `build/` directory. Additionally, it is recommended to put argv-c on your path:
@@ -124,12 +130,16 @@ the pipeline on some repo(s) without filtering to see what kind of
 benchmarks are generated.
 
 `argv-c` runs the pipeline and outputs final benchmarks in `<input>-benchmarks`.
-Intermediate `-filtered`/ `-transformed` directories are cleaned unless the
-config file explicitly names them under \[Stage Directories\].
+Intermediate `-filtered`/ `-transformed` directories are removed afterwards
+unless the config file names `filterDir` or `transformDir` under
+\[Stage Directories\]. A stage refuses to write into an output directory that
+already has files in it: delete it first, or set `cleanOutput=true`.
 
 Each input file yields one benchmark per function the harness calls:
 `foo.c` with harnessed functions `bar` and `baz` becomes `foo__bar.c` and
-`foo__baz.c`, each with its own `.yml` task file and preprocessed `.i`.
+`foo__baz.c`, each with its own `.yml` task file and preprocessed `.i`. The
+`.yml` lists the properties to check without an expected verdict: the pipeline
+picks properties from what the function does, and cannot know whether they hold.
 
 ```sh
 argv-c <config>              # dirs and thresholds from the config file
@@ -153,11 +163,12 @@ Configuration allows the user to set thresholds for filtering and other choices
 that affect the generated benchmarks. Config files use INI syntax. Any
 positional argument that isn't a directory or a `.c` file is treated as the
 config file, regardless of its name or extension. See `settings.config` for
-more info.
+every option; note that it sets three values (`FileLoC`, `debugLevel`,
+`Concurrency`) differently from the built-in defaults a config-free run uses.
 
 - `[Complexity Requirements]` - per-function `min,max` thresholds: `ForLoops`, `WhileLoops`, `IfStmt`, `CallFunc`, `Param`, `Operations` (a bare value is a minimum with no upper bound; unset metrics default to `0,9999`)
 - `[Feature Requirements]` - per-function gates: `require` | `forbid` | `ignore` (default): `Concurrency`, `FloatingPoint`, `PointerOrArray`, `PointerDeref`, `MemAlloc`, `MemFree`
-- `[File Settings]` - `FileLoC` (whole-file line count, a `min,max` range like the complexity thresholds), `fileTimeoutSecs`, `fileMemoryMB` (per-file memory cap in MB, Linux only; 0 = auto, three quarters of RAM split across workers, at least 1024), `nproc` (files processed concurrently per stage; 0 = auto, three quarters of detected cores; higher values are capped at the core count), `keepCompilesOnly`, `debugLevel` (0–3), `sysroot` (see [Reproducibility](#reproducibility))
+- `[File Settings]` - `FileLoC` (whole-file line count, a `min,max` range like the complexity thresholds), `fileTimeoutSecs`, `fileMemoryMB` (per-file memory cap in MB, Linux only; 0 = auto, three quarters of RAM split across workers, at least 1024), `nproc` (files processed concurrently per stage; 0 = auto, three quarters of detected cores; higher values are capped at the core count), `keepCompilesOnly` (default true: discard files that fail the compile check), `cleanOutput` (default false: true wipes a non-empty output directory instead of stopping), `debugLevel` (0–4, default 0), `sysroot` (see [Reproducibility](#reproducibility))
 - `[Havoc Settings]` - bounds emitted as `__HAVOC_*` macros into each benchmark: `havocArgcMin`, `havocArgcMax`, `havocStrMax`, `havocBlockMax`, `havocArrayElems`, plus:
   - `clampIntegers` (default true): bound each integer param that indexes a pointer param so the index stays inside that pointer's storage, sized from the body's constant indices where it has them
   - `clampFixedArrays` (default true): also bound integer params that index a constant-size array, such as a local `buf[16]`, to its length
@@ -179,20 +190,21 @@ different `.i` text, different compile-check discards, even a different
 The `.i` files inline whichever system headers clang finds (e.g. glibc 2.17's
 `<stdio.h>` adds `extern struct _IO_FILE_plus` declarations that newer glibc
 does not). The pinned sysroot fixes them. `scripts/install.sh` fetches it by
-default; for a build-tree run, fetch it directly:
+default, into the repo for the `build/` binaries and beside the installed
+`argv-c`. After a manual build, fetch it directly:
 
 ```sh
-./scripts/install.sh                     # → <prefix>/share/argv-c/sysroot/ubuntu-24.04-amd64
 scripts/make-sysroot.sh                  # → <repo>/sysroot/ubuntu-24.04-amd64 (or pass a directory)
 ```
 
-Both download four Ubuntu 24.04 `-dev` packages (glibc 2.39, Linux 6.8
-headers), check each against a pinned sha256, and keep only their headers
-(~13 MB). This needs `curl`, `ar`, `sha256sum` or `shasum`, and a `tar` that
-reads zstd. The result does not depend on the machine that built it, so it can
-be copied to others.
+This downloads four Ubuntu 24.04 `-dev` packages (glibc 2.39, Linux 6.8
+headers), checks each against a pinned sha256, and keeps only their headers
+(~13 MB). It needs `curl`, `ar` (binutils), `sha256sum` or `shasum`, and
+`zstd`; `install.sh` installs the missing ones on apt systems. The result does
+not depend on the machine that built it, so it can be copied to others.
 
-`argv-c` finds either location on its own, relative to its binary. To use a
+A binary finds the sysroot on its own, relative to itself:
+`<prefix>/share/argv-c/sysroot/` when installed, `<repo>/sysroot/` from `build/`. To use a
 sysroot elsewhere, set `sysroot=<dir>` under `[File Settings]`. Every clang
 invocation then gets
 `--sysroot` and `--target=x86_64-linux-gnu`:
@@ -219,14 +231,11 @@ particular `clang` needs to be on `PATH` at runtime. Clang versions differ in wa
 reports GNU case ranges as a C2y extension, for example), so build against
 Clang 20 to pin it. `./scripts/install.sh` does this by default on apt and
 Homebrew systems, installing Clang 20 unless one is already present. The
-manual equivalent:
+manual equivalent, with the packages from [Prerequisites](#prerequisites):
 
 **Linux (Debian/Ubuntu)**
 
 ```sh
-sudo apt install cmake ninja-build \
-  clang-20 libclang-20-dev libclang-cpp20-dev llvm-20-dev lld-20 \
-  zlib1g-dev libzstd-dev libedit-dev
 cmake -B build -S . -G Ninja \
   -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 \
   -DLLVM_DIR="$(llvm-config-20 --cmakedir)"
@@ -255,7 +264,7 @@ After building you can run the test suite (GoogleTest is fetched automatically b
 ctest --test-dir build
 ```
 
-Four suites run:
+Four suites run, and a fifth check sits outside `ctest`:
 
 - **`filter_tests`** - unit tests for the filter stage's AST counting
   (`tests/filter/`), plus the shared-code unit tests in `tests/common/`
@@ -265,13 +274,19 @@ Four suites run:
   (`tests/transform/`). Each case is a pair of files in
   `tests/transform/cases/`: `<name>.input.c` is fed through the full transform
   pipeline (include stripping → call havocking → main generation →
-  `argv_c_harness.h` include) and the output must match `<name>.expected.c`
+  `argv_c_harness.h` prelude) and the output must match `<name>.expected.c`
   exactly.
 - **`transform_stage_tests`** - end-to-end tests driving the transform stage
   entry point directly (`tests/transform/`).
 - **`verify_stage_tests`** - end-to-end tests for the verify stage (threshold
   re-check, per-function benchmark splitting, task files), plus the filter's
   header closure behavior (`tests/verify/`).
+- **Smoke test** - runs the built stage binaries end to end on
+  `tests/smoke/samples`:
+
+  ```sh
+  ./tests/smoke/run_smoke_test.sh ./build/filter ./build/transform ./build/verify
+  ```
 
 To add a transform test, drop a new `<name>.input.c` into the cases directory
 (support headers can sit alongside; quoted includes resolve there) and generate
@@ -285,15 +300,15 @@ Review the generated/changed `.expected.c` files like any other code change -
 this is also how goldens are refreshed after an intentional behavior change.
 
 Note: test cases that include system headers are skipped (with an explanatory
-message) when the clang resource directory cannot be resolved. This usually
-means `clang` is not on `PATH`.
+message) when the clang resource directory cannot be resolved, which happens
+only if the LLVM the binaries were built against has since been removed.
 
 ## Downloader (optional)
 
 The downloader fetches C source repositories from GitHub for use as pipeline
 input. It needs only Python 3's standard library.
 
-Downloader.py has its own config, separate from `settings.config` (which
+`downloader.py` has its own config, separate from `settings.config` (which
 the filter/transform/verify/argv-c pipeline reads) since `argv-c` never
 invokes the downloader. It's a standalone step you run first to populate a
 `databaseDir` for the pipeline to later read as input. See
@@ -307,9 +322,10 @@ cloned, then run:
 
 This uses a CSV index of repositories (`csv` setting, default `repos.csv`),
 and applies the `[Downloader]` section's criteria (CSV column filters like
-`language`, `stars`, `size`), and stops after `projectCount` repos.
-Alternatively, you can use the repo key to pass a single repo to download. This
-downloads the tarball and only extracts the `*.c/*.h` files.
+`language`, `stars`, `size`), and stops after `projectCount` repos. For each
+repo it downloads the tarball and extracts only the `*.c`/`*.h` files. To fetch
+one known repo instead, set `repo=owner/name` under `[Downloader]`; no CSV or
+filter is consulted.
 
 Alternatively, pass a `.csv` file directly instead of a `.config`:
 
@@ -326,13 +342,14 @@ downloads every row unconditionally, with no filtering, into the default
 - `src/` - the C++ pipeline (filter/transform/verify/full stages, plus shared
   headers under `src/common/`).
 - `scripts/` - standalone tooling that isn't part of the C++ build:
-  `install.sh` ([Quick build and install](#quick-build-and-install-script)) and
+  `install.sh` ([Quick build and install](#quick-build-and-install-script)),
+  `make-sysroot.sh` ([Pinned system headers](#pinned-system-headers-sysroot)) and
   `downloader.py`/`downloader.config` ([Downloader](#downloader-optional)).
 - `properties/` - SV-Comp property files (`.prp`, with a `.md` description
   each) that generated benchmarks' `.yml` task files point to, e.g.
   `unreach-call.prp`, `termination.prp`.
-- `tests/` - the CMake-driven test suite (`ctest --test-dir build`); see
-  [Testing](#testing).
+- `tests/` - the CMake-driven test suite (`ctest --test-dir build`) and the
+  smoke test; see [Testing](#testing).
 - `docs/` - `Design.md` (design rationale and known limitations) and a
   worked-example tutorial (`docs/tutorial/`).
 - `settings.config` - the default pipeline config (filter/transform/verify
