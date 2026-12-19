@@ -256,6 +256,7 @@ inline std::vector<std::string> clangFlags(const std::string &resourceDir,
       "-resource-dir=" + resourceDir,
       "-fparse-all-comments",
       "-fno-caret-diagnostics", // also stops clang printing "N errors generated."
+      "-fno-spell-checking", // no typo substitution in the AST; Clang 20 can crash correcting one
   };
   for (const std::string &dir : extraIncludeDirs)
     flags.push_back("-iquote" + dir);

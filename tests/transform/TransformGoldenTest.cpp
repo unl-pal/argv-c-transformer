@@ -90,10 +90,8 @@ TEST_P(TransformGolden, MatchesExpected) {
       (!resourceDir || !fs::exists(fs::path(*resourceDir) / "include" / "stddef.h")))
     GTEST_SKIP() << "no usable clang resource dir found; case needs system headers";
 
-  std::vector<std::string> args = {"-xc"};
-  if (resourceDir) args.push_back("-resource-dir=" + *resourceDir);
-  std::vector<std::string> sysroot = sysrootArgs();
-  args.insert(args.end(), sysroot.begin(), sysroot.end());
+  std::vector<std::string> args =
+      clangFlags(resourceDir.value_or("")); // parse as the pipeline does
 
   // The input's real path is used as the tool's file name so that quoted
   // includes resolve against the cases directory.
